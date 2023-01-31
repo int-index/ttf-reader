@@ -1,0 +1,18 @@
+cradle:
+  multi:
+    - path: "./src"
+      config:
+        cradle:
+          cabal:
+            component: "lib:ttf-reader"
+    - path: "./test/src"
+      config:
+        cradle:
+          cabal:
+            component: "test:ttf-reader-test"
+    - path: "./utils"
+      config:
+        cradle:
+          direct:
+            arguments: ["utils/TagLits.hs"]
+

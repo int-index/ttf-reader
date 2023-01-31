@@ -1,0 +1,63 @@
+cabal-version:      3.0
+name:               ttf-reader
+version:            0.1.0.0
+-- synopsis:
+-- description:
+license:            BSD-3-Clause
+license-file:       LICENSE
+author:             Vladislav Zavialov
+maintainer:         Vladislav Zavialov <vlad.z.4096@gmail.com>
+-- copyright:
+category:           Codec
+build-type:         Simple
+-- extra-doc-files:    CHANGELOG.md
+extra-source-files:
+  test/data/**
+
+common language
+  default-language: GHC2021
+  default-extensions:
+    BlockArguments
+    DuplicateRecordFields
+    NoFieldSelectors
+    OverloadedRecordDot
+    PatternSynonyms
+    PolyKinds
+    StrictData
+    TypeFamilies
+    ViewPatterns
+    ImplicitParams
+
+library
+  import: language
+  exposed-modules:  Codec.TTF.Reader
+  -- other-modules:
+  -- other-extensions:
+  build-depends:
+    base ^>=4.17.0.0,
+    bytestring,
+    primitive,
+    deepseq
+  hs-source-dirs:   src
+  default-language: GHC2021
+  ghc-options: -Wall
+
+test-suite ttf-reader-test
+  import: language
+  default-language: GHC2021
+  -- other-modules:
+  -- other-extensions:
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test/src
+  main-is:          Main.hs
+  build-depends:
+      base ^>=4.17.0.0,
+      bytestring,
+      deepseq,
+      filepath,
+      directory,
+      freetype2,
+      tasty,
+      tasty-hunit,
+      ttf-reader
+  ghc-options: -Wall
