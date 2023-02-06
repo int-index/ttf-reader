@@ -455,7 +455,12 @@ lookupGlyphId (MkCMapFormat4 endCodes startCodes idDeltas idRangeOffsets glyphId
           idRangeOffset = indexPrimArray idRangeOffsets i
           idDelta       = indexPrimArray idDeltas       i
         in
-          if idRangeOffset == 0 then
+          if i == (segCount - 1) && startCode == 0xffff then
+            -- the last segment must map 0xffff to the missing glyph according
+            -- to the spec, but not all fonts follow the spec, so we must add
+            -- a special case
+            NoGlyphId
+          else if idRangeOffset == 0 then
             (codepoint + idDelta) `rem` modulus
           else
             let
