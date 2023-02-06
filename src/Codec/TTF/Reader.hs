@@ -564,7 +564,7 @@ readSubtableOffset numTables bs =
       encodingID = unsafeReadWord16 bs_at_encodingID
       subtableOffset = fromIntegral (unsafeReadWord32 bs_at_subtableOffset)
     in
-      if platformID == 0 && encodingID >= 0 && encodingID <= 4 then
+      if isUnicodeSubtable platformID encodingID then
         subtableOffset
       else
         throw UnsupportedTTF
@@ -576,6 +576,11 @@ readSubtableOffset numTables bs =
     platformID_size     = 2   -- uint16
     encodingID_size     = 2   -- uint16
     subtableOffset_size = 4   -- Offset32
+
+isUnicodeSubtable :: Word16 -> Word16 -> Bool
+isUnicodeSubtable platformID encodingID =
+  (platformID == 0 && encodingID >= 0 && encodingID <= 4) ||
+  (platformID == 3 && encodingID == 1)
 
 readEncodingSubtable :: ByteString -> CMap
 readEncodingSubtable bs =
