@@ -62,7 +62,12 @@ nfTests =
         let tableRecords = readTableDirectory bs
             tableRecord_cmap = lookupTableRecord tableRecords TableTag_cmap
             tableData_cmap = getTableData bs tableRecord_cmap
-        in testCase name (evaluate (rnf (readCMap tableData_cmap)))
+        in testCase name (evaluate (rnf (readCMap tableData_cmap))),
+      forFonts "readNumGlyphs" \name bs ->
+        let tableRecords = readTableDirectory bs
+            tableRecord_maxp = lookupTableRecord tableRecords TableTag_maxp
+            tableData_maxp = getTableData bs tableRecord_maxp
+        in testCase name (evaluate (rnf (readNumGlyphs tableData_maxp)))
     ]
 
 withFtFontFace :: ByteString -> (FreeType.FT_Face -> IO a) -> IO a
