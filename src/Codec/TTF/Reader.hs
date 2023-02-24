@@ -150,61 +150,68 @@ instance NFData TableTag where
 tableTagCount :: Int
 tableTagCount = fromEnum (maxBound :: TableTag) + 1
 
-matchTableTag :: Word32 -> TableTag
+matchTableTag :: Word32 -> Maybe TableTag
 matchTableTag tag =
   -- Generated with: runhaskell utils/TagLits.hs
   case tag of
-    0x636d6170 -> TableTag_cmap
-    0x68656164 -> TableTag_head
-    0x68686561 -> TableTag_hhea
-    0x686d7478 -> TableTag_hmtx
-    0x6d617870 -> TableTag_maxp
-    0x6e616d65 -> TableTag_name
-    0x4f532f32 -> TableTag_OS_2
-    0x706f7374 -> TableTag_post
-    0x63767420 -> TableTag_cvt
-    0x6670676d -> TableTag_fpgm
-    0x676c7966 -> TableTag_glyf
-    0x6c6f6361 -> TableTag_loca
-    0x70726570 -> TableTag_prep
-    0x67617370 -> TableTag_gasp
-    0x43464620 -> TableTag_CFF
-    0x43464632 -> TableTag_CFF2
-    0x564f5247 -> TableTag_VORG
-    0x53564720 -> TableTag_SVG
-    0x45424454 -> TableTag_EBDT
-    0x45424c43 -> TableTag_EBLC
-    0x45425343 -> TableTag_EBSC
-    0x43424454 -> TableTag_CBDT
-    0x43424c43 -> TableTag_CBLC
-    0x73626978 -> TableTag_sbix
-    0x42415345 -> TableTag_BASE
-    0x47444546 -> TableTag_GDEF
-    0x47504f53 -> TableTag_GPOS
-    0x47535542 -> TableTag_GSUB
-    0x4a535446 -> TableTag_JSTF
-    0x4d415448 -> TableTag_MATH
-    0x61766172 -> TableTag_avar
-    0x63766172 -> TableTag_cvar
-    0x66766172 -> TableTag_fvar
-    0x67766172 -> TableTag_gvar
-    0x48564152 -> TableTag_HVAR
-    0x4d564152 -> TableTag_MVAR
-    0x53544154 -> TableTag_STAT
-    0x56564152 -> TableTag_VVAR
-    0x434f4c52 -> TableTag_COLR
-    0x4350414c -> TableTag_CPAL
-    0x44534947 -> TableTag_DSIG
-    0x68646d78 -> TableTag_hdmx
-    0x6b65726e -> TableTag_kern
-    0x4c545348 -> TableTag_LTSH
-    0x4d455247 -> TableTag_MERG
-    0x6d657461 -> TableTag_meta
-    0x50434c54 -> TableTag_PCLT
-    0x56444d58 -> TableTag_VDMX
-    0x76686561 -> TableTag_vhea
-    0x766d7478 -> TableTag_vmtx
-    _          -> throw MalformedTTF
+    0x636d6170 -> Just TableTag_cmap
+    0x68656164 -> Just TableTag_head
+    0x68686561 -> Just TableTag_hhea
+    0x686d7478 -> Just TableTag_hmtx
+    0x6d617870 -> Just TableTag_maxp
+    0x6e616d65 -> Just TableTag_name
+    0x4f532f32 -> Just TableTag_OS_2
+    0x706f7374 -> Just TableTag_post
+    0x63767420 -> Just TableTag_cvt
+    0x6670676d -> Just TableTag_fpgm
+    0x676c7966 -> Just TableTag_glyf
+    0x6c6f6361 -> Just TableTag_loca
+    0x70726570 -> Just TableTag_prep
+    0x67617370 -> Just TableTag_gasp
+    0x43464620 -> Just TableTag_CFF
+    0x43464632 -> Just TableTag_CFF2
+    0x564f5247 -> Just TableTag_VORG
+    0x53564720 -> Just TableTag_SVG
+    0x45424454 -> Just TableTag_EBDT
+    0x45424c43 -> Just TableTag_EBLC
+    0x45425343 -> Just TableTag_EBSC
+    0x43424454 -> Just TableTag_CBDT
+    0x43424c43 -> Just TableTag_CBLC
+    0x73626978 -> Just TableTag_sbix
+    0x42415345 -> Just TableTag_BASE
+    0x47444546 -> Just TableTag_GDEF
+    0x47504f53 -> Just TableTag_GPOS
+    0x47535542 -> Just TableTag_GSUB
+    0x4a535446 -> Just TableTag_JSTF
+    0x4d415448 -> Just TableTag_MATH
+    0x61766172 -> Just TableTag_avar
+    0x63766172 -> Just TableTag_cvar
+    0x66766172 -> Just TableTag_fvar
+    0x67766172 -> Just TableTag_gvar
+    0x48564152 -> Just TableTag_HVAR
+    0x4d564152 -> Just TableTag_MVAR
+    0x53544154 -> Just TableTag_STAT
+    0x56564152 -> Just TableTag_VVAR
+    0x434f4c52 -> Just TableTag_COLR
+    0x4350414c -> Just TableTag_CPAL
+    0x44534947 -> Just TableTag_DSIG
+    0x68646d78 -> Just TableTag_hdmx
+    0x6b65726e -> Just TableTag_kern
+    0x4c545348 -> Just TableTag_LTSH
+    0x4d455247 -> Just TableTag_MERG
+    0x6d657461 -> Just TableTag_meta
+    0x50434c54 -> Just TableTag_PCLT
+    0x56444d58 -> Just TableTag_VDMX
+    0x76686561 -> Just TableTag_vhea
+    0x766d7478 -> Just TableTag_vmtx
+    _          -> Nothing   -- See Note [Unrecognized table tags]
+
+{- Note [Unrecognized table tags]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Some fonts contain non-standard table tags that we do not support.
+For example, FontForge can generate "TeX" and "FFTM" tables.
+Rather than abort parsing, we choose to ignore unrecognized tables.
+-}
 
 data TableRecord =
   MkTableRecord {
@@ -343,12 +350,17 @@ readTableRecords numTables bs =
             bs_at_checksum = BS.U.unsafeDrop tableTag_size bs_at_tableTag
             bs_at_offset   = BS.U.unsafeDrop checksum_size bs_at_checksum
             bs_at_length   = BS.U.unsafeDrop offset_size   bs_at_offset
-        let tableTag = matchTableTag (unsafeReadWord32 bs_at_tableTag)
-            tableRecord_offset = fromIntegral (unsafeReadWord32 bs_at_offset)
-            tableRecord_length = fromIntegral (unsafeReadWord32 bs_at_length)
-            buf_pos = fromEnum tableTag
-        writePrimArray buf_offset_components buf_pos tableRecord_offset
-        writePrimArray buf_length_components buf_pos tableRecord_length
+            rawTableTag    = unsafeReadWord32 bs_at_tableTag
+        case matchTableTag rawTableTag of
+          Nothing ->
+            -- Note [Unrecognized table tags]
+            return ()
+          Just tableTag -> do
+            let tableRecord_offset = fromIntegral (unsafeReadWord32 bs_at_offset)
+                tableRecord_length = fromIntegral (unsafeReadWord32 bs_at_length)
+                buf_pos = fromEnum tableTag
+            writePrimArray buf_offset_components buf_pos tableRecord_offset
+            writePrimArray buf_length_components buf_pos tableRecord_length
   where
     tableRecord_size =
       tableTag_size +

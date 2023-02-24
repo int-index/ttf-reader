@@ -16,7 +16,7 @@ tagCase :: String -> [String] -> String
 tagCase namePrefix tags =
     unlines ("case tag of" : map mk_match tags)
   where
-    mk_match tag = "  " ++ tagLit tag ++ " -> " ++ namePrefix ++ tagName tag
+    mk_match tag = "  " ++ tagLit tag ++ " -> Just " ++ namePrefix ++ tagName tag
 
 tagLit :: String -> String
 tagLit [c1, c2, c3, c4] = "0x" ++ showHexChar c1 (showHexChar c2 (showHexChar c3 (showHexChar c4 "")))
