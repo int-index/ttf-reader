@@ -33,7 +33,7 @@ import qualified Data.Char as Char
 
 data TTFException =
     MalformedTTF     -- | The font file does not adhere to the specification
-  | UnsupportedTTF   -- | The font file uses a feature not supported by this impleemntation
+  | UnsupportedTTF   -- | The font file uses a feature not supported by this implementation
   deriving Show
 
 instance Exception TTFException
