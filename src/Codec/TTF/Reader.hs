@@ -571,22 +571,28 @@ readSubtableOffset numTables bs =
   if BS.length bs < (numTables * encodingRecord_size) then
     throw MalformedTTF
   else
-    -- Encoding records are sorted by platformID, so we only need to look at
-    -- the first entry to find a Unicode (platformID = 0) subtable.
-    let
-      bs_at_platformID     = bs
-      bs_at_encodingID     = BS.U.unsafeDrop platformID_size bs_at_platformID
-      bs_at_subtableOffset = BS.U.unsafeDrop encodingID_size bs_at_encodingID
-      ----------------------
-      platformID = unsafeReadWord16 bs_at_platformID
-      encodingID = unsafeReadWord16 bs_at_encodingID
-      subtableOffset = fromIntegral (unsafeReadWord32 bs_at_subtableOffset)
-    in
-      if isUnicodeSubtable platformID encodingID then
-        subtableOffset
+    find_unicode_subtable 0
+  where
+
+    -- Linear search to find the first Unicode subtable.
+    find_unicode_subtable i =
+      if i < numTables then
+        let
+          bs_at_platformID     = BS.U.unsafeDrop (i * encodingRecord_size) bs
+          bs_at_encodingID     = BS.U.unsafeDrop platformID_size bs_at_platformID
+          bs_at_subtableOffset = BS.U.unsafeDrop encodingID_size bs_at_encodingID
+          ----------------------
+          platformID = unsafeReadWord16 bs_at_platformID
+          encodingID = unsafeReadWord16 bs_at_encodingID
+          subtableOffset = fromIntegral (unsafeReadWord32 bs_at_subtableOffset)
+        in
+          if isUnicodeSubtable platformID encodingID then
+            subtableOffset
+          else
+            find_unicode_subtable (i+1)
       else
         throw UnsupportedTTF
-  where
+
     encodingRecord_size =
       platformID_size +
       encodingID_size +
