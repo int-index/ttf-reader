@@ -34,7 +34,7 @@ library
   -- other-modules:
   -- other-extensions:
   build-depends:
-    base ^>=4.17.0.0,
+    base >=4.17 && <5,
     bytestring,
     primitive,
     deepseq
@@ -51,7 +51,7 @@ test-suite ttf-reader-test
   hs-source-dirs:   test/src
   main-is:          Main.hs
   build-depends:
-      base ^>=4.17.0.0,
+      base >=4.17 && <5,
       bytestring,
       deepseq,
       filepath,
