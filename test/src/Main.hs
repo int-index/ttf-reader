@@ -7,12 +7,14 @@ import qualified Foreign.Marshal.Array as FFI
 import qualified Foreign.Ptr as FFI
 import Codec.TTF.Reader
 import qualified FreeType
-import Data.Foldable
+import Data.Foldable (for_)
 import qualified Data.Char as Char
 import Data.Word
 import Data.Traversable
 import Control.Exception
 import Control.DeepSeq
+import Control.Monad (when)
+import GHC.IsList (toList)
 import System.FilePath
 import System.Directory
 import Test.Tasty
@@ -67,7 +69,15 @@ nfTests =
         let tableRecords = readTableDirectory bs
             tableRecord_maxp = lookupTableRecord tableRecords TableTag_maxp
             tableData_maxp = getTableData bs tableRecord_maxp
-        in testCase name (evaluate (rnf (readNumGlyphs tableData_maxp)))
+        in testCase name (evaluate (rnf (readNumGlyphs tableData_maxp))),
+      forFonts "readKern" \name bs ->
+        let tableRecords = readTableDirectory bs
+            m_tableData_kern =
+              case lookupTableRecord tableRecords TableTag_kern of
+                NoTableRecord -> Nothing
+                tableRecord_kern -> Just (getTableData bs tableRecord_kern)
+            m_kern = fmap readKern m_tableData_kern
+        in testCase name (evaluate (rnf m_kern))
     ]
 
 withFtFontFace :: ByteString -> (FreeType.FT_Face -> IO a) -> IO a
@@ -97,5 +107,19 @@ ftTests =
             for_ [minBound .. maxBound :: Word16] \i -> do
               let glyph_id = lookupGlyphId cmap (Char.chr (fromIntegral i))
               freetype_glyph_id <- fromIntegral <$> FreeType.ft_Get_Char_Index ftface (fromIntegral i)
-              glyph_id @=? freetype_glyph_id
+              glyph_id @=? freetype_glyph_id,
+      forFonts "lookupKern = ft_Get_Kerning" \name bs ->
+        testCase name do
+          let tableRecords = readTableDirectory bs
+              tableRecord_kern = lookupTableRecord tableRecords TableTag_kern
+              has_kern = tableRecord_kern.offset /= 0
+          withFtFontFace bs \ftface -> do
+            freetype_has_kern <- FreeType.FT_HAS_KERNING ftface
+            has_kern @=? freetype_has_kern
+            when has_kern do
+              let kern = readKern (getTableData bs tableRecord_kern)
+              for_ (toList kern) \(left, right, value) -> do
+                FreeType.FT_Vector{vX = fromIntegral -> freetype_kern_value} <-
+                  FreeType.ft_Get_Kerning ftface (fromIntegral left) (fromIntegral right) FreeType.FT_KERNING_UNSCALED
+                value @=? freetype_kern_value
     ]
