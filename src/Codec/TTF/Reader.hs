@@ -216,7 +216,7 @@ Rather than abort parsing, we choose to ignore unrecognized tables.
 data TableRecord =
   MkTableRecord {
     offset :: Int,
-    length :: Int
+    length :: Int    -- Invariant: (offset == 0) implies (length == 0)
   }
   deriving (Eq, Show)
 
@@ -236,23 +236,18 @@ data TableRecords =
       -- the 0 offset indicates a missing table
     (PrimArray Int)   -- length components
       -- exactly tableTagCount elements,
-      -- uninitialized garbage if the corresponding offset is 0
+      -- 0 if the corresponding offset is 0
+  deriving Eq
 
 instance NFData TableRecords where
   rnf (MkTableRecords a b) = rnf a `seq` rnf b
 
 lookupTableRecord :: TableRecords -> TableTag -> TableRecord
 lookupTableRecord tableRecords tag =
-  let offset = indexPrimArray offset_components i in
-  if offset == 0 then
-    -- the length component might be uninitialized garbage,
-    -- so don't even try to look it up
-    NoTableRecord
-  else
-    MkTableRecord {
-      offset = offset,
-      length = indexPrimArray length_components i
-    }
+  MkTableRecord {
+    offset = indexPrimArray offset_components i,
+    length = indexPrimArray length_components i
+  }
   where
     (MkTableRecords offset_components length_components) = tableRecords
     i = fromEnum tag
@@ -298,15 +293,6 @@ instance Show TableRecords where
     showsUnaryWith
       (\p tableRecords -> showsPrec p (toList tableRecords))
       "fromList"
-
-instance Eq TableRecords where
-  tableRecords1 == tableRecords2 =
-      -- Extensional equality. Not very fast, use for debugging or testing only.
-      all equal_at_tag [minBound .. maxBound]
-    where
-      equal_at_tag tableTag =
-        lookupTableRecord tableRecords1 tableTag ==
-        lookupTableRecord tableRecords2 tableTag
 
 readTableDirectory :: ByteString -> TableRecords
 readTableDirectory bs =
