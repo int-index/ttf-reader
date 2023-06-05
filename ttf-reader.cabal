@@ -12,7 +12,8 @@ category:           Codec
 build-type:         Simple
 -- extra-doc-files:    CHANGELOG.md
 extra-source-files:
-  test/data/**
+  test/data/**/*.ttf
+  test/data/**/*.TTF
 
 common language
   default-language: GHC2021
