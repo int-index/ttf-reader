@@ -104,3 +104,4 @@ main = do
         "vhea",
         "vmtx"
       ]
+  putStrLn ("kernTag = " <> tagLit "kern")

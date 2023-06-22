@@ -77,7 +77,16 @@ nfTests =
                 NoTableRecord -> Nothing
                 tableRecord_kern -> Just (getTableData bs tableRecord_kern)
             m_kern = fmap readKern m_tableData_kern
-        in testCase name (evaluate (rnf m_kern))
+        in testCase name (evaluate (rnf m_kern)),
+      forFonts "readGPOS" \name bs ->
+        let tableRecords = readTableDirectory bs
+            m_tableData_GPOS =
+              case lookupTableRecord tableRecords TableTag_GPOS of
+                NoTableRecord -> Nothing
+                tableRecord_GPOS -> Just (getTableData bs tableRecord_GPOS)
+            m_GPOS = fmap readGPOS m_tableData_GPOS
+        in testCase name (evaluate (rnf m_GPOS))
+
     ]
 
 withFtFontFace :: ByteString -> (FreeType.FT_Face -> IO a) -> IO a

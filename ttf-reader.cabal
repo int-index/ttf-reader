@@ -5,7 +5,7 @@ version:            0.1.0.0
 -- description:
 license:            BSD-3-Clause
 license-file:       LICENSE
-author:             Vladislav Zavialov
+author:             Vladislav Zavialov, Andrei Borzenkov
 maintainer:         Vladislav Zavialov <vlad.z.4096@gmail.com>
 -- copyright:
 category:           Codec
@@ -19,6 +19,7 @@ common language
   default-language: GHC2021
   default-extensions:
     BlockArguments
+    DerivingStrategies
     DuplicateRecordFields
     NoFieldSelectors
     OverloadedRecordDot
@@ -40,6 +41,7 @@ library
     Codec.TTF.Reader.CMap
     Codec.TTF.Reader.MaxP
     Codec.TTF.Reader.Kern
+    Codec.TTF.Reader.GPOS
   -- other-extensions:
   build-depends:
     base >=4.17 && <5,
@@ -47,7 +49,19 @@ library
     primitive,
     deepseq
   hs-source-dirs:   src
-  ghc-options: -Wall
+  ghc-options: -Wall -funbox-strict-fields
+
+executable ttf-dump
+  import: language
+  main-is: Main.hs
+  build-depends:
+    base >=4.17 && <5,
+    bytestring,
+    ttf-reader,
+    containers
+  hs-source-dirs: ttf-dump
+  ghc-options: -Wall -funbox-strict-fields
+
 
 test-suite ttf-reader-test
   import: language
