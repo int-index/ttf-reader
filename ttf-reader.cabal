@@ -40,12 +40,10 @@ library
     primitive,
     deepseq
   hs-source-dirs:   src
-  default-language: GHC2021
   ghc-options: -Wall
 
 test-suite ttf-reader-test
   import: language
-  default-language: GHC2021
   -- other-modules:
   -- other-extensions:
   type:             exitcode-stdio-1.0
