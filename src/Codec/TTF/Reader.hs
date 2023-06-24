@@ -439,7 +439,7 @@ lookupGlyphId (MkCMapFormat4 endCodes startCodes idDeltas idRangeOffsets glyphId
     find_segment def cont lower upper =
       if lower < upper then
         let
-          i = (lower + upper) `quot` 2   -- the middle of the search range
+          i = (lower + upper) `div` 2   -- the middle of the search range
           endCode = indexPrimArray endCodes i
         in
           if endCode >= codepoint then
@@ -469,7 +469,7 @@ lookupGlyphId (MkCMapFormat4 endCodes startCodes idDeltas idRangeOffsets glyphId
           else
             let
               -- See Note [Mad idRangeOffset arithmetic]
-              idRangeIndex  = idRangeOffset `quot` 2
+              idRangeIndex  = idRangeOffset `div` 2
               skip          = sizeofPrimArray idRangeOffsets - i
               idRangeIndex0 = idRangeIndex - skip
               localIndex    = codepoint - startCode
@@ -498,7 +498,7 @@ it before saving it into the file.
    Our elements (both in idRangeOffsets and glyphIdArray)
    take 2 bytes in the .ttf, so that is our divisor.
 
-   >    idRangeIndex = idRangeOffset `quot` 2
+   >    idRangeIndex = idRangeOffset `div` 2
 
 2. Now the fun part. idRangeOffset assumes two things:
       a) idRangeOffsets and glyphIdArray are next to each other in memory
@@ -617,7 +617,7 @@ readEncodingSubtableFormat4 bs =
     let
       bs_at_segCountX2 = BS.U.unsafeDrop (format_size + length_size + language_size) bs
       segCountX2 = fromIntegral (unsafeReadWord16 bs_at_segCountX2)
-      segCount   = segCountX2 `quot` 2
+      segCount   = segCountX2 `div` 2
     in
     -- Now we know the segCount
     let
@@ -804,7 +804,7 @@ lookupKern (MkKernFormat0 leftrightPairs values) left right =
       else
         Nothing
       where
-        i = (lower + upper) `quot` 2   -- the middle of the search range
+        i = (lower + upper) `div` 2   -- the middle of the search range
         leftrightPair = indexPrimArray leftrightPairs i
         value         = indexPrimArray values i
 
