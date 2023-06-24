@@ -31,8 +31,15 @@ common language
 
 library
   import: language
-  exposed-modules:  Codec.TTF.Reader
-  -- other-modules:
+  exposed-modules:
+    Codec.TTF.Reader
+  other-modules:
+    Codec.TTF.Reader.Common
+    Codec.TTF.Reader.FontFormat
+    Codec.TTF.Reader.TableDirectory
+    Codec.TTF.Reader.CMap
+    Codec.TTF.Reader.MaxP
+    Codec.TTF.Reader.Kern
   -- other-extensions:
   build-depends:
     base >=4.17 && <5,
