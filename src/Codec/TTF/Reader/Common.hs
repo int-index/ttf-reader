@@ -1,3 +1,5 @@
+{-# LANGUAGE MagicHash #-}
+
 module Codec.TTF.Reader.Common
   ( TTFException(..),
     unsafeReadWord16,
@@ -10,9 +12,11 @@ import Control.Exception (Exception)
 import Control.Monad (when)
 import Data.Int (Int16)
 import Data.Word (Word16, Word32)
-import Data.Bits (Bits(..))
 import Data.ByteString (ByteString)
-import qualified Data.ByteString.Unsafe as BS.U
+import qualified Data.ByteString.Internal as BS.I
+import GHC.Ptr (Ptr(Ptr))
+import GHC.Word (Word16(W16#), Word32(W32#), byteSwap16, byteSwap32)
+import GHC.Exts (indexWord16OffAddr#, indexWord32OffAddr#)
 
 data TTFException =
     MalformedTTF     -- | The font file does not adhere to the specification
@@ -23,40 +27,23 @@ instance Exception TTFException
 
 -- Safety condition: the ByteString must contain at least 2 bytes
 unsafeReadWord16 :: ByteString -> Word16
-unsafeReadWord16 bs =
-  let
-    b1, b2 :: Word16
-    b1 = fromIntegral (BS.U.unsafeIndex bs 0)
-    b2 = fromIntegral (BS.U.unsafeIndex bs 1)
-  in
-    unsafeShiftL b1 8 .|. b2
+unsafeReadWord16 (BS.I.BS fptr _) =
+  BS.I.accursedUnutterablePerformIO $
+    BS.I.unsafeWithForeignPtr fptr $ \(Ptr addr) ->
+      return (byteSwap16 (W16# (indexWord16OffAddr# addr 0#)))
 {-# INLINE unsafeReadWord16 #-}
 
 -- Safety condition: the ByteString must contain at least 2 bytes
 unsafeReadInt16 :: ByteString -> Int16
-unsafeReadInt16 bs =
-  let
-    b1, b2 :: Int16
-    b1 = fromIntegral (BS.U.unsafeIndex bs 0)
-    b2 = fromIntegral (BS.U.unsafeIndex bs 1)
-  in
-    shiftL b1 8 .|. b2
+unsafeReadInt16 bs = fromIntegral (unsafeReadWord16 bs)
 {-# INLINE unsafeReadInt16 #-}
 
 -- Safety condition: the ByteString must contain at least 4 bytes
 unsafeReadWord32 :: ByteString -> Word32
-unsafeReadWord32 bs =
-  let
-    b1, b2, b3, b4 :: Word32
-    b1 = fromIntegral (BS.U.unsafeIndex bs 0)
-    b2 = fromIntegral (BS.U.unsafeIndex bs 1)
-    b3 = fromIntegral (BS.U.unsafeIndex bs 2)
-    b4 = fromIntegral (BS.U.unsafeIndex bs 3)
-  in
-    unsafeShiftL b1 24 .|.   -- 8*3
-    unsafeShiftL b2 16 .|.   -- 8*2
-    unsafeShiftL b3 8  .|.   -- 8*1
-    b4                       -- 8*0
+unsafeReadWord32 (BS.I.BS fptr _) =
+  BS.I.accursedUnutterablePerformIO $
+    BS.I.unsafeWithForeignPtr fptr $ \(Ptr addr) ->
+      return (byteSwap32 (W32# (indexWord32OffAddr# addr 0#)))
 {-# INLINE unsafeReadWord32 #-}
 
 forIndices :: forall m. Monad m => Int -> (Int -> m ()) -> m ()
