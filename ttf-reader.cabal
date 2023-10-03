@@ -62,14 +62,11 @@ executable ttf-dump
   hs-source-dirs: ttf-dump
   ghc-options: -Wall -funbox-strict-fields
 
-
 test-suite ttf-reader-test
   import: language
-  -- other-modules:
-  -- other-extensions:
-  type:             exitcode-stdio-1.0
-  hs-source-dirs:   test/src
-  main-is:          Main.hs
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test/src
+  main-is: Main.hs
   build-depends:
       base >=4.17 && <5,
       bytestring,
@@ -81,3 +78,21 @@ test-suite ttf-reader-test
       tasty-hunit,
       ttf-reader
   ghc-options: -Wall
+
+benchmark ttf-reader-benchmark
+  import: language
+  type: exitcode-stdio-1.0
+  hs-source-dirs: bench/src
+  main-is: Main.hs
+  build-depends:
+    base,
+    containers,
+    bytestring,
+    directory,
+    filepath,
+    tasty-bench,
+    ttf-reader
+  ghc-options: -fproc-alignment=64
+    -- tasty-bench: compile benchmarks with ghc-options: -fproc-alignment=64,
+    -- otherwise results could be skewed by intermittent changes in cache-line alignment
+  ghc-options: -Wall -threaded
