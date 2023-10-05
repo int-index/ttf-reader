@@ -29,6 +29,8 @@ common language
     TypeFamilies
     ViewPatterns
     ImplicitParams
+    UnboxedTuples
+    DataKinds
 
 library
   import: language
@@ -42,6 +44,12 @@ library
     Codec.TTF.Reader.MaxP
     Codec.TTF.Reader.Kern
     Codec.TTF.Reader.GPOS
+  other-modules:
+    Codec.TTF.Reader.Schema.TableDirectory
+    Codec.TTF.Reader.Schema.CMap
+    Codec.TTF.Reader.Schema.MaxP
+    Codec.TTF.Reader.Schema.Kern
+    Codec.TTF.Reader.Schema.GPOS
   -- other-extensions:
   build-depends:
     base >=4.17 && <5,

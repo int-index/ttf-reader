@@ -14,5 +14,5 @@ cradle:
       config:
         cradle:
           direct:
-            arguments: ["utils/TagLits.hs"]
+            arguments: ["utils/TagLits.hs", "utils/Schema.hs"]
 

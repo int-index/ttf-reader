@@ -4,9 +4,7 @@ module Codec.TTF.Reader.FontFormat
   ) where
 
 import Control.DeepSeq (NFData(..), rwhnf)
-import Control.Exception (throw)
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as BS
 
 import Codec.TTF.Reader.Common
 
@@ -18,11 +16,8 @@ instance NFData FontFormat where
 
 readFontFormat :: ByteString -> Maybe FontFormat
 readFontFormat bs =
-  if BS.length bs < 4 then
-    throw MalformedTTF
-  else
-    case unsafeReadWord32 bs of   -- sfntVersion
-      0x00010000 -> Just TrueType
-      0x74727565 -> Just TrueType
-      0x4F54544F -> Just OpenType
-      _          -> Nothing
+  case unsafeRead @Word32 0 (expectMinLength 4 bs) of   -- sfntVersion
+    0x00010000 -> Just TrueType
+    0x74727565 -> Just TrueType
+    0x4F54544F -> Just OpenType
+    _          -> Nothing

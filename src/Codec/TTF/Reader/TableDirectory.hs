@@ -8,9 +8,7 @@ module Codec.TTF.Reader.TableDirectory
   ) where
 
 import Data.Word
-import Control.Exception
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BS.U
 import Data.Primitive.PrimArray
 import Control.Monad.ST
@@ -21,6 +19,7 @@ import Data.Foldable (for_)
 import GHC.IsList
 
 import Codec.TTF.Reader.Common
+import qualified Codec.TTF.Reader.Schema.TableDirectory as S
 
 
 {- HLINT ignore "Use camelCase" -}
@@ -227,61 +226,27 @@ instance Show TableRecords where
       (\p tableRecords -> showsPrec p (toList tableRecords))
       "fromList"
 
-readTableRecords :: Int -> ByteString -> TableRecords
-readTableRecords numTables bs =
-  if BS.length bs < (numTables * tableRecord_size) then
-    throw MalformedTTF
-  else
-    createTableRecords \buf_offset_components buf_length_components ->
-      forIndices numTables \i -> do
-        let bs_at_tableTag = BS.U.unsafeDrop (i * tableRecord_size) bs
-            bs_at_checksum = BS.U.unsafeDrop tableTag_size bs_at_tableTag
-            bs_at_offset   = BS.U.unsafeDrop checksum_size bs_at_checksum
-            bs_at_length   = BS.U.unsafeDrop offset_size   bs_at_offset
-            rawTableTag    = unsafeReadWord32 bs_at_tableTag
-        case matchTableTag rawTableTag of
-          Nothing ->
-            -- Note [Unrecognized table tags]
-            return ()
-          Just tableTag -> do
-            let tableRecord_offset = fromIntegral (unsafeReadWord32 bs_at_offset)
-                tableRecord_length = fromIntegral (unsafeReadWord32 bs_at_length)
-                buf_pos = fromEnum tableTag
-            writePrimArray buf_offset_components buf_pos tableRecord_offset
-            writePrimArray buf_length_components buf_pos tableRecord_length
-  where
-    tableRecord_size =
-      tableTag_size +
-      checksum_size +
-      offset_size   +
-      length_size
-    tableTag_size  = 4   -- Tag
-    checksum_size  = 4   -- uint32
-    offset_size    = 4   -- Offset32
-    length_size    = 4   -- uint32
-
 readTableDirectory :: ByteString -> TableRecords
 readTableDirectory bs =
-  if BS.length bs < tableDirectoryHeader_size then
-    throw MalformedTTF
-  else
-    let
-      numTables       = fromIntegral (unsafeReadWord16 (BS.U.unsafeDrop sfntVersion_size bs))
-      bs_tableRecords = BS.U.unsafeDrop tableDirectoryHeader_size bs
-    in
-      readTableRecords numTables bs_tableRecords
+  createTableRecords \buf_offset_components buf_length_components ->
+    forIndices numTables \i -> do
+      let bs_at_tableRecord = unsafeDropTo @S.TableRecord i bs_at_tableRecords
+      case matchTableTag bs_at_tableRecord.tableTag of
+        Nothing ->
+          -- Note [Unrecognized table tags]
+          return ()
+        Just tableTag -> do
+          let tableRecord_offset = word32_to_int bs_at_tableRecord.offset
+              tableRecord_length = word32_to_int bs_at_tableRecord.length
+              buf_pos = fromEnum tableTag
+          writePrimArray buf_offset_components buf_pos tableRecord_offset
+          writePrimArray buf_length_components buf_pos tableRecord_length
   where
-    sfntVersion_size   = 4    -- uint32
-    numTables_size     = 2    -- uint16
-    searchRange_size   = 2    -- uint16
-    entrySelector_size = 2    -- uint16
-    rangeShift_size    = 2    -- uint16
-    tableDirectoryHeader_size =
-      sfntVersion_size   +
-      numTables_size     +
-      searchRange_size   +
-      entrySelector_size +
-      rangeShift_size
+    bs_at_tableDirectoryHeader = expectRecord @S.TableDirectoryHeader bs
+    numTables = word16_to_int bs_at_tableDirectoryHeader.numTables
+    bs_at_tableRecords =
+      expectMinLength (sizeOfArr @S.TableRecord numTables) $
+      atEnd bs_at_tableDirectoryHeader
 
 -- Returns a slice (without copying) of the original ByteString,
 -- but with offsets adjusted to the specified TTF table.
@@ -289,8 +254,6 @@ readTableDirectory bs =
 -- Caution: do not forget to check for NoTableRecord if the table is optional.
 getTableData :: ByteString -> TableRecord -> ByteString
 getTableData bs tableRecord =
-  if BS.length bs < (tableRecord.offset + tableRecord.length) then
-    throw MalformedTTF
-  else
-    BS.U.unsafeTake tableRecord.length $
-    BS.U.unsafeDrop tableRecord.offset bs
+  BS.U.unsafeTake tableRecord.length $
+  BS.U.unsafeDrop tableRecord.offset $
+  expectMinLength (tableRecord.offset + tableRecord.length) bs
