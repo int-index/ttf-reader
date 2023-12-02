@@ -22,6 +22,7 @@ import Data.Primitive.Array
 import Data.Foldable (for_)
 import Data.Maybe (maybeToList)
 import GHC.IsList (IsList(..))
+import Data.Containers.ListUtils (nubOrd)
 
 import Codec.TTF.Reader.Common
 import Codec.TTF.Reader.CMap (GlyphId)
@@ -662,11 +663,11 @@ data GPOS_FeatureRecord =
   MkGPOS_FeatureRecord {
     featureTag :: Word32,
     featureOffset :: Int
-  } deriving Show
+  } deriving (Eq, Ord, Show)
 
 getFeatureRecords :: TaggedBytes S.FeatureList -> [GPOS_FeatureRecord]
 getFeatureRecords bs_at_featureList =
-  do
+  nubOrd do -- Sometimes we get duplicates, e.g. in STIXTwoText-Regular.ttf
     i <- [0 .. featureCount - 1]
     let bs_at_featureRecord = unsafeDropTo @S.FeatureRecord i bs_at_featureRecords
         featureTag    = bs_at_featureRecord.featureTag
