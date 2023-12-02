@@ -66,6 +66,7 @@ executable ttf-dump
   build-depends:
     base >=4.17 && <5,
     bytestring,
+    primitive,
     ttf-reader,
     containers
   hs-source-dirs: ttf-dump

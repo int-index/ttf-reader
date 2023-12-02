@@ -1,17 +1,27 @@
 module Codec.TTF.Reader.GPOS
   ( GPOS,
-    gposKerningToList,
     lookupGPOSKerning,
     readGPOS,
 
     GPOS_Lookup(..),
+    GPOS_LookupList(..),
+    gposLookupListToOffsets,
     GPOS_FeatureRecord(..),
+    GPOS_PairPosCommon(..),
+    CoverageTable(..),
+    PairAdjustmentTable(..),
+    PairSet(..),
+    pairSetToList,
+    ClassDef(..),
+    reifyClassDef,
     GPOS_DebugView(..),
     readGPOS_DebugView,
+    gposFromDebugView,
   ) where
 
 import Control.DeepSeq
 import Control.Exception
+import Control.Applicative
 import Control.Monad
 import Control.Monad.ST
 import Data.Primitive.PrimArray
@@ -19,10 +29,8 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BS.U
 import Data.Primitive.Array
-import Data.Foldable (for_)
-import Data.Maybe (maybeToList)
-import GHC.IsList (IsList(..))
 import Data.Containers.ListUtils (nubOrd)
+import qualified Data.Map as Map
 
 import Codec.TTF.Reader.Common
 import Codec.TTF.Reader.CMap (GlyphId)
@@ -30,107 +38,51 @@ import qualified Codec.TTF.Reader.Schema.GPOS as S
 
 data GPOS =
   MkGPOS {
-    coverageTables :: Array (CoverageTable CoverageTableMeta),
-    pairAdjustmentTablesFormat1 :: Array PairAdjustmentTableFormat1,
-    pairAdjustmentTablesFormat2 :: Array PairAdjustmentTableFormat2
-  } deriving Show
-
-gposKerningToList :: GPOS -> [(GlyphId, GlyphId, XAdvance)]
-gposKerningToList gpos = do
-  ctable <- toList gpos.coverageTables
-  (covInd, gl1) <- coverageTableToList ctable
-  (gl2, xadv) <- case ctable.meta.format of
-    PairAdjustmentFormat2 -> do
-      let
-        paTable = indexArray gpos.pairAdjustmentTablesFormat2 ctable.meta.pairAdjustmentTableIndex
-      cl1 <- maybeToList (lookupGlyphClass paTable.classDef1 gl1)
-      (gl2, cl2) <- classDefToList paTable.classDef2
-      pure (gl2, indexPrimArray (indexArray paTable.classToKernMap cl1) cl2)
-    PairAdjustmentFormat1 -> do
-      let
-        paTable = indexArray gpos.pairAdjustmentTablesFormat1 ctable.meta.pairAdjustmentTableIndex
-        pairSet = indexArray paTable.pairSets covInd
-      pairSetToList pairSet
-  pure (gl1, gl2, xadv)
-
-
-coverageTableToList :: CoverageTable meta -> [(CoverageIndex, GlyphId)]
-coverageTableToList MkCoverageTableFormat1{glyphArray} = zip [0 ..] (toList glyphArray)
-coverageTableToList fmt2 = do
-  i <- [0 .. sizeofPrimArray fmt2.startGlyphIds - 1]
-  let
-    startGl = indexPrimArray fmt2.startGlyphIds i
-    endGl = indexPrimArray fmt2.endGlyphIds i
-    startCovInd = indexPrimArray fmt2.startCoverageIndices i
-  gl <- [startGl .. endGl]
-  pure (startCovInd + gl - startGl, gl)
-
+    coverageTables :: Array CoverageTable,
+    pairAdjustmentTables :: Array PairAdjustmentTable   -- 1-to-1 correspondence with coverageTables
+  } deriving (Eq, Show)
 
 instance NFData GPOS where
-  rnf (MkGPOS a b c) = rnf a `seq` rnf b `seq` rnf c
+  rnf (MkGPOS a b) = rnf a `seq` rnf b
 
 type CoverageIndex = Int
 
-data CoverageTable a =
+data CoverageTable =
   MkCoverageTableFormat1 {
-    meta :: a,
     glyphArray :: PrimArray GlyphId -- ordered
   } |
   MkCoverageTableFormat2 {
-    meta :: a,
     startGlyphIds :: PrimArray GlyphId, -- ordered
     endGlyphIds :: PrimArray GlyphId,
     startCoverageIndices :: PrimArray CoverageIndex
-  } deriving Show
+  } deriving (Eq, Show)
 
 
-instance NFData a => NFData (CoverageTable a) where
-  rnf (MkCoverageTableFormat1 a b) = rnf a `seq` rnf b
-  rnf (MkCoverageTableFormat2 a b c d) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d
+instance NFData CoverageTable where
+  rnf (MkCoverageTableFormat1 a) = rnf a
+  rnf (MkCoverageTableFormat2 a b c) = rnf a `seq` rnf b `seq` rnf c
 
-distEither :: CoverageTable (Either a b) -> Either (CoverageTable a) (CoverageTable b)
-distEither ct =
-  case ct.meta of
-    Left  a -> Left  ct{ meta = a }
-    Right b -> Right ct{ meta = b }
-
-data CoverageTableMeta =
-  MkCoverageTableMeta {
-    format :: {-# UNPACK #-} PairAdjustmentFormat,
-    pairAdjustmentTableIndex :: Int
-  } deriving Show
-
-data KerningPairsRef =
-  MkKerningPairsRef {
-    pairSetIndex :: CoverageIndex,
-    coverageTableMeta :: CoverageTableMeta
-  }
-
-instance NFData CoverageTableMeta where
-  rnf (MkCoverageTableMeta a b) = rnf a `seq` rnf b
-
-data PairAdjustmentFormat = PairAdjustmentFormat1 | PairAdjustmentFormat2
-  deriving Show
-
-instance NFData PairAdjustmentFormat where
-  rnf PairAdjustmentFormat1 = ()
-  rnf PairAdjustmentFormat2 = ()
-
-data PairAdjustmentTableFormat1 =
+data PairAdjustmentTable =
   MkPairAdjustmentTableFormat1 {
     pairSets :: Array PairSet -- ordered, the same index as in coverage table
-  } deriving Show
+  }
+  |
+  MkPairAdjustmentTableFormat2 {
+    classDef1 :: ClassDef,
+    classDef2 :: ClassDef,
+    classToKernMap :: Array (PrimArray XAdvance)
+  }
+  deriving (Eq, Show)
 
-
-instance NFData PairAdjustmentTableFormat1 where
+instance NFData PairAdjustmentTable where
   rnf (MkPairAdjustmentTableFormat1 p) = rnf p
-
+  rnf (MkPairAdjustmentTableFormat2 a b c) = rnf a `seq` rnf b `seq` rnf c
 
 data PairSet =
   MkPairSet {
     secondGlyphs :: PrimArray GlyphId,
     xAdvances :: PrimArray XAdvance
-  } deriving Show
+  } deriving (Eq, Show)
 
 pairSetToList :: PairSet -> [(GlyphId, XAdvance)]
 pairSetToList ps = do
@@ -142,16 +94,6 @@ instance NFData PairSet where
 
 type XAdvance = Int
 
-data PairAdjustmentTableFormat2 =
-  MkPairAdjustmentTableFormat2 {
-    classDef1 :: ClassDef,
-    classDef2 :: ClassDef,
-    classToKernMap :: Array (PrimArray XAdvance)
-  } deriving Show
-
-instance NFData PairAdjustmentTableFormat2 where
-  rnf (MkPairAdjustmentTableFormat2 a b c) = rnf a `seq` rnf b `seq` rnf c
-
 data ClassDef =
   ClassDefFormat1 {
     startGlyphID :: GlyphId,
@@ -161,34 +103,13 @@ data ClassDef =
     startGlyphIds :: PrimArray GlyphId, -- ordered
     endGlyphIds :: PrimArray GlyphId,
     classes :: PrimArray ClassId
-  } deriving Show
+  } deriving (Eq, Show)
 
 type ClassId = Int
-
 
 instance NFData ClassDef where
   rnf (ClassDefFormat1 a b) = rnf a `seq` rnf b
   rnf (ClassDefFormat2 a b c) = rnf a `seq` rnf b `seq` rnf c
-
-classDefToList :: ClassDef -> [(GlyphId, ClassId)]
-classDefToList ClassDefFormat1 {
-    startGlyphID,
-    classValueArray
-  } = do
-  i <- [0 .. sizeofPrimArray classValueArray - 1]
-  pure (startGlyphID + i, indexPrimArray classValueArray i)
-
-classDefToList fmt2 = do
-  i <- [0 .. sizeofPrimArray fmt2.startGlyphIds - 1]
-
-  let
-    startGl = indexPrimArray fmt2.startGlyphIds i
-    endGl = indexPrimArray fmt2.endGlyphIds i
-    startCovInd = indexPrimArray fmt2.classes i
-
-  gl <- [startGl .. endGl]
-
-  pure (gl, startCovInd)
 
 binary_search :: PrimArray GlyphId -> GlyphId -> Maybe Int
 binary_search arr ref = go Nothing 0 (sizeofPrimArray arr) where
@@ -221,63 +142,74 @@ strictBinarySearch arr ref = case binary_search arr ref of
          , EQ == compare ref a -> Just i
   _ -> Nothing
 
-lookupGPOSKerningPairsRef :: GPOS -> GlyphId -> Maybe KerningPairsRef
-lookupGPOSKerningPairsRef MkGPOS{coverageTables} gl =
-  case for_ coverageTables findGlyphInCoverageTable of
-    Left res -> Just res
-    Right{} -> Nothing
-  where
-    findGlyphInCoverageTable MkCoverageTableFormat1{meta, glyphArray} =
-      case strictBinarySearch glyphArray gl of
-        Just i -> Left MkKerningPairsRef{pairSetIndex = i, coverageTableMeta = meta}
-        Nothing -> pure ()
-    findGlyphInCoverageTable MkCoverageTableFormat2{meta, startGlyphIds, endGlyphIds, startCoverageIndices} =
-      case rangeBinarySearch startGlyphIds endGlyphIds gl of
-        Just i ->
-          let
-            startGl = indexPrimArray startGlyphIds i
-            startCoverageIndex = indexPrimArray startCoverageIndices i
-          in Left MkKerningPairsRef{pairSetIndex = startCoverageIndex + (gl - startGl), coverageTableMeta = meta}
-        Nothing -> pure ()
+-- ClassDef: all glyphs not explicitly assigned a class fall into Class 0
+reifyClassDef :: ClassDef -> [(ClassId, [GlyphId])]
+reifyClassDef ClassDefFormat1{startGlyphID, classValueArray} =
+  Map.toList $ Map.fromListWith (++) do
+    i <- [0 .. sizeofPrimArray classValueArray]
+    let glyph = startGlyphID + i
+        cls   = indexPrimArray classValueArray i
+    [(cls, [glyph])]
+reifyClassDef ClassDefFormat2{startGlyphIds, endGlyphIds, classes} =
+  Map.toList $ Map.fromListWith (++) do
+    i <- [0 .. sizeofPrimArray startGlyphIds]
+    let startGl = indexPrimArray startGlyphIds i
+        endGl   = indexPrimArray endGlyphIds i
+        cls     = indexPrimArray classes i
+    glyph <- [startGl .. endGl]
+    [(cls, [glyph])]
 
-lookupGlyphClass :: ClassDef -> GlyphId -> Maybe ClassId
-lookupGlyphClass classDef glyph = case classDef of
-  ClassDefFormat1{startGlyphID,classValueArray} -> do
-    let i = glyph - startGlyphID
-    guard (i >= 0 && sizeofPrimArray classValueArray > i)
-    Just (indexPrimArray classValueArray i)
-  ClassDefFormat2 {
-    startGlyphIds,
-    endGlyphIds,
-    classes
-  } -> indexPrimArray classes <$> rangeBinarySearch startGlyphIds endGlyphIds glyph
+-- Format1: Any glyph not included in the range of covered glyph IDs automatically belongs to Class 0.
+-- Format2: Any glyph not covered by a ClassRangeRecord is assumed to belong to Class 0.
+lookupGlyphClass :: ClassDef -> GlyphId -> ClassId
+lookupGlyphClass classDef glyph =
+  case classDef of
+    ClassDefFormat1{startGlyphID,classValueArray} ->
+      let i = glyph - startGlyphID in
+      if (i >= 0 && i < sizeofPrimArray classValueArray)
+        then (indexPrimArray classValueArray i)
+        else 0
+    ClassDefFormat2{startGlyphIds, endGlyphIds, classes} ->
+      case rangeBinarySearch startGlyphIds endGlyphIds glyph of
+        Just i  -> indexPrimArray classes i
+        Nothing -> 0
 
-lookupGPOSKerning :: GPOS -> GlyphId -> GlyphId -> Maybe Int -- Includes horizontal adjustment for advance
-lookupGPOSKerning gpos@MkGPOS{pairAdjustmentTablesFormat1, pairAdjustmentTablesFormat2} glyph1 glyph2 =
-  lookupSecondGlyph =<< lookupGPOSKerningPairsRef gpos glyph1
+lookupCoverageIndex :: CoverageTable -> GlyphId -> Maybe CoverageIndex
+lookupCoverageIndex MkCoverageTableFormat1{glyphArray} glyph1 = strictBinarySearch glyphArray glyph1
+lookupCoverageIndex MkCoverageTableFormat2{startGlyphIds, endGlyphIds, startCoverageIndices} glyph1 =
+    fmap getCoverageIndex (rangeBinarySearch startGlyphIds endGlyphIds glyph1)
   where
-    lookupSecondGlyph MkKerningPairsRef{pairSetIndex, coverageTableMeta}
-      | MkCoverageTableMeta PairAdjustmentFormat1 i <- coverageTableMeta =
-        let
-          MkPairAdjustmentTableFormat1{pairSets} = indexArray pairAdjustmentTablesFormat1 i
-        in
-          if length pairSets < pairSetIndex || pairSetIndex < 0 then
-            throw MalformedTTF
-          else
-        let
-          MkPairSet{secondGlyphs, xAdvances} = indexArray pairSets pairSetIndex
-          m_glyph2Index = strictBinarySearch secondGlyphs glyph2
+    getCoverageIndex i =
+      let startGl = indexPrimArray startGlyphIds i
+          startCoverageIndex = indexPrimArray startCoverageIndices i
+      in startCoverageIndex + (glyph1 - startGl)
+
+lookupGPOSKerning :: GPOS -> GlyphId -> GlyphId -> Maybe XAdvance
+lookupGPOSKerning gpos glyph1 glyph2 = go 0
+  where
+    n = sizeofArray gpos.coverageTables
+    go i | i < n = m_xAdvance <|> go (i + 1)
+      where
+        coverageTable = indexArray gpos.coverageTables i
+        paTable       = indexArray gpos.pairAdjustmentTables i
+        m_xAdvance    = do
+          coverageIndex <- lookupCoverageIndex coverageTable glyph1
+          lookupXAdvance paTable coverageIndex
+    go _ = Nothing
+
+    lookupXAdvance MkPairAdjustmentTableFormat1{pairSets} coverageIndex
+      | coverageIndex >= 0 && coverageIndex < sizeofArray pairSets =
+        let MkPairSet{secondGlyphs, xAdvances} = indexArray pairSets coverageIndex
+            m_glyph2Index = strictBinarySearch secondGlyphs glyph2
         in fmap (indexPrimArray xAdvances) m_glyph2Index
-
-    lookupSecondGlyph MkKerningPairsRef{coverageTableMeta}
-      | MkCoverageTableMeta PairAdjustmentFormat2 i <- coverageTableMeta = do
-        let paTable = indexArray pairAdjustmentTablesFormat2 i
-        class1 <- lookupGlyphClass paTable.classDef1 glyph1
-        class2 <- lookupGlyphClass paTable.classDef2 glyph2
-        guard (class1 >= 0 && length paTable.classToKernMap > class1)
-        let class2ToKernMap = indexArray paTable.classToKernMap class1
-        guard (class2 >= 0 && sizeofPrimArray class2ToKernMap > class2)
-        pure (indexPrimArray class2ToKernMap class2)
+      | otherwise = throw MalformedTTF
+    lookupXAdvance MkPairAdjustmentTableFormat2{classDef1, classDef2, classToKernMap} _ = do
+      let class1 = lookupGlyphClass classDef1 glyph1
+          class2 = lookupGlyphClass classDef2 glyph2
+      guard (class1 >= 0 && class1 < sizeofArray classToKernMap)
+      let class2ToKernMap = indexArray classToKernMap class1
+      guard (class2 >= 0 && class2 < sizeofPrimArray class2ToKernMap)
+      pure (indexPrimArray class2ToKernMap class2)
 
 readGPOS :: ByteString -> GPOS
 readGPOS bs_at_gpos = checkVersion bs_at_gposHeader gpos
@@ -290,8 +222,15 @@ readGPOS bs_at_gpos = checkVersion bs_at_gposHeader gpos
     -- almost all the fonts from the test data just fill all the features
     -- into array of featureIndices for each language system in the font
 
-    kernIndices = kernIndicesInFeatureList bs_at_gpos featureListOffset
-    gpos        = readGPOSTableWithKernIndices kernIndices bs_at_gpos lookupListOffset
+    bs_at_featureList = expectRecordAtOffset @S.FeatureList featureListOffset bs_at_gpos
+    bs_at_lookupList  = expectRecordAtOffset @S.LookupList lookupListOffset bs_at_gpos
+    kernIndices = kernIndicesInFeatureList bs_at_featureList
+    lookupList  = getLookupList bs_at_lookupList
+    kernLookupTables = map (getLookupTable lookupList) kernIndices
+    pairPosCommon = concatMap readPairPosCommon kernLookupTables
+    coverageTables = map readCoverageTable pairPosCommon
+    pairAdjustmentTables = map readPairAdjustmentTable pairPosCommon
+    gpos = collectGPOS coverageTables pairAdjustmentTables
 
 checkVersion :: TaggedBytes S.GPOSHeader -> r -> r
 checkVersion bs_at_gposHeader r =
@@ -304,27 +243,42 @@ checkVersion bs_at_gposHeader r =
 
 data GPOS_Lookup =
   MkGPOS_Lookup {
+    offset :: Int,   -- from bs_at_lookupList
+    bs_at_lookupHeader :: TaggedBytes S.LookupHeader,
     lookupType :: Word16,
     lookupFlag :: Word16,
     subtableOffsets :: ~[Int]
-  } deriving Show
+  }
 
-getLookupOffset :: TaggedBytes S.LookupList -> Int -> Int
-getLookupOffset bs_at_lookupList = get_lookup_offset
-  where
-    get_lookup_offset :: Int -> Int
-    get_lookup_offset lookupListIndex
+data GPOS_LookupList =
+  MkGPOS_LookupList {
+    bs_at_lookupList :: TaggedBytes S.LookupList,
+    lookupCount :: Int,
+    lookupFn :: Int -> Int
+  }
+
+gposLookupListToOffsets :: GPOS_LookupList -> [Int]
+gposLookupListToOffsets a = map a.lookupFn [0 .. a.lookupCount - 1]
+
+getLookupList :: TaggedBytes S.LookupList -> GPOS_LookupList
+getLookupList bs_at_lookupList =
+  let
+    lookupCount = word16_to_int bs_at_lookupList.lookupCount
+    lookupFn lookupListIndex
       | lookupListIndex >= 0 && lookupListIndex < lookupCount =
           word16_to_int (unsafeDropTo @S.LookupOffset lookupListIndex bs_at_lookupOffsets).lookupOffset
       | otherwise = throw MalformedTTF
-    lookupCount = word16_to_int bs_at_lookupList.lookupCount
     bs_at_lookupOffsets =
       expectMinLength (sizeOfArr @S.LookupOffset lookupCount) $
       atEnd bs_at_lookupList
+  in
+    MkGPOS_LookupList {bs_at_lookupList, lookupCount, lookupFn}
 
-getLookupTable :: TaggedBytes S.LookupHeader -> GPOS_Lookup
-getLookupTable bs_at_lookupHeader =
+getLookupTable :: GPOS_LookupList -> Int -> GPOS_Lookup
+getLookupTable lookupList lookupListIndex =
   let
+    offset = lookupList.lookupFn lookupListIndex
+    bs_at_lookupHeader = expectRecordAtOffset @S.LookupHeader offset (untagBytes lookupList.bs_at_lookupList)
     lookupType    = bs_at_lookupHeader.lookupType
     lookupFlag    = bs_at_lookupHeader.lookupFlag
     subTableCount = word16_to_int bs_at_lookupHeader.subTableCount
@@ -334,55 +288,54 @@ getLookupTable bs_at_lookupHeader =
     getSubtableOffset i = word16_to_int (unsafeDropTo @S.SubtableOffset i bs_at_subTableOffsets).subtableOffset
     subtableOffsets = map getSubtableOffset [0 .. subTableCount - 1]
   in
-    MkGPOS_Lookup{lookupType, lookupFlag, subtableOffsets}
+    MkGPOS_Lookup{offset, bs_at_lookupHeader, lookupType, lookupFlag, subtableOffsets}
 
 isPairAdjustmentTable :: GPOS_Lookup -> Bool
 isPairAdjustmentTable lookupTable = lookupTable.lookupType == 2
 
-readGPOSTableWithKernIndices :: [Int] -> ByteString -> Int -> GPOS
-readGPOSTableWithKernIndices kernIndices bs_at_gpos lookupListOffset =
-  collectGPOS do
-    let bs_at_lookupList  = expectRecordAtOffset @S.LookupList lookupListOffset bs_at_gpos
-        get_lookup_offset = getLookupOffset bs_at_lookupList
-    lookupOffset <- map get_lookup_offset kernIndices
-    let bs_at_lookupHeader = expectRecordAtOffset @S.LookupHeader lookupOffset (untagBytes bs_at_lookupList)
-        lookupTable = getLookupTable bs_at_lookupHeader
-    guard (isPairAdjustmentTable lookupTable)
-    subTableOffset <- lookupTable.subtableOffsets
-    let
-      bs_at_posFormat =
-        BS.U.unsafeDrop subTableOffset $
-        expectMinLength subTableOffset (untagBytes bs_at_lookupHeader)
-    pure (readPairPosTable bs_at_posFormat)
+data GPOS_PairPosCommon =
+  MkGPOS_PairPosCommon {
+    subtableOffset :: Int,   -- from bs_at_lookupHeader
+    bs_at_pairPosTableCommon :: TaggedBytes S.PairPosTableCommon,
+    posFormat :: Word16,
+    coverageOffset :: Int    -- from bs_at_pairPosTableCommon
+  }
 
-readPairPosTable ::
-  ByteString ->
-  Either (CoverageTable PairAdjustmentTableFormat1) (CoverageTable PairAdjustmentTableFormat2)
-readPairPosTable bs =
-  let
-    posFormat      = bs_at_pairPosTableCommon.posFormat
-    coverageOffset = word16_to_int bs_at_pairPosTableCommon.coverageOffset
-    valueFormat1   = bs_at_pairPosTableCommon.valueFormat1
-    valueFormat2   = bs_at_pairPosTableCommon.valueFormat2
-  in
-  if not (valueFormat1 == 4 && valueFormat2 == 0) then
-    throw UnsupportedTTF
-  else
-  let
-    pairAdjustment =
-      case posFormat of
-        1 -> Left (parsePairPosTableFormat1 bs)
-        2 -> Right (parsePairPosTableFormat2 bs)
-        _ -> throw MalformedTTF
-    bs_at_coverageTable =
-      BS.U.unsafeDrop coverageOffset $
-      expectMinLength coverageOffset bs
-  in
-    distEither $ readCoverageTable pairAdjustment bs_at_coverageTable
+checkPairPosValueFormat :: TaggedBytes S.PairPosTableCommon -> r -> r
+checkPairPosValueFormat bs_at_pairPosTableCommon r =
+  case (# valueFormat1, valueFormat2 #) of
+    (# 4, 0 #) -> r
+    _ -> throw UnsupportedTTF
   where
-    bs_at_pairPosTableCommon = expectRecord @S.PairPosTableCommon bs
+    valueFormat1 = bs_at_pairPosTableCommon.valueFormat1
+    valueFormat2 = bs_at_pairPosTableCommon.valueFormat2
 
-parsePairPosTableFormat1 :: ByteString -> PairAdjustmentTableFormat1
+readPairPosCommon :: GPOS_Lookup -> [GPOS_PairPosCommon]
+readPairPosCommon lookupTable = do
+  guard (isPairAdjustmentTable lookupTable)
+  subtableOffset <- lookupTable.subtableOffsets
+  let bs_at_pairPosTableCommon =
+        expectRecordAtOffset @S.PairPosTableCommon subtableOffset
+          (untagBytes lookupTable.bs_at_lookupHeader)
+      posFormat      = bs_at_pairPosTableCommon.posFormat
+      coverageOffset = word16_to_int bs_at_pairPosTableCommon.coverageOffset
+  return $
+    checkPairPosValueFormat bs_at_pairPosTableCommon $
+    MkGPOS_PairPosCommon {
+      subtableOffset,
+      bs_at_pairPosTableCommon,
+      posFormat,
+      coverageOffset
+    }
+
+readPairAdjustmentTable :: GPOS_PairPosCommon -> PairAdjustmentTable
+readPairAdjustmentTable pairPosCommon =
+  case pairPosCommon.posFormat of
+    1 -> parsePairPosTableFormat1 (untagBytes pairPosCommon.bs_at_pairPosTableCommon)
+    2 -> parsePairPosTableFormat2 (untagBytes pairPosCommon.bs_at_pairPosTableCommon)
+    _ -> throw MalformedTTF
+
+parsePairPosTableFormat1 :: ByteString -> PairAdjustmentTable
 parsePairPosTableFormat1 bs =
   createPairAdjustmentTableFormat1 pairSetCount \buf_pairSets ->
     forIndices pairSetCount \i -> do
@@ -412,7 +365,7 @@ parsePairPosTableFormat1 bs =
 
 createPairAdjustmentTableFormat1 ::
   Int ->
-  (forall s. MutableArray s PairSet -> ST s ()) -> PairAdjustmentTableFormat1
+  (forall s. MutableArray s PairSet -> ST s ()) -> PairAdjustmentTable
 createPairAdjustmentTableFormat1 size cont =
   runST do
     buf_pairSets <- newArray size (error "createPairAdjustmentTableFormat1: impossible happened!")
@@ -430,24 +383,29 @@ createPairSet size cont =
     xAdvances <- unsafeFreezePrimArray buf_xAdvances
     pure MkPairSet{secondGlyphs, xAdvances}
 
-parsePairPosTableFormat2 :: ByteString -> PairAdjustmentTableFormat2
+parsePairPosTableFormat2 :: ByteString -> PairAdjustmentTable
 parsePairPosTableFormat2 bs =
-  if BS.length bs_at_class1Records < (class1Count * class2Count * class2Record_size) then
+  if BS.length bs_at_class1Records < class1Records_size then
     throw MalformedTTF
   else
   let
     classToKernMap = createClassToKernMap class1Count class2Count \i j ->
-      let bs_at_class2Record = BS.U.unsafeDrop (i * j * class2Record_size) bs_at_class1Records
+      let
+        bs_at_class1Record = BS.U.unsafeDrop (i * class1Record_size) bs_at_class1Records
+        bs_at_class2Record = BS.U.unsafeDrop (j * class2Record_size) bs_at_class1Record
       in int16_to_int (unsafeRead @Int16 0 bs_at_class2Record)
   in
     MkPairAdjustmentTableFormat2{classDef1, classDef2, classToKernMap}
   where
     bs_at_pairPosTableFormat2 = expectRecord @S.PairPosTableFormat2 bs
 
-    class2Record_size = valueRecord1_size
+    class1Records_size = class1Count * class1Record_size
+    class1Record_size  = class2Count * class2Record_size
 
-    valueRecord1_size = 2 -- int16
-    -- there is no valueRecord2_size because valueFormat2 == 0, checked in readPairPosTable
+    class2Record_size = 2  -- int16
+      -- valueFormat1 = 0x0004 X_ADVANCE, valueRecord1 = {int16 xAdvance}
+      -- valueFormat2 = 0x0000,           valueRecord2 = {}
+      -- checked in checkPairPosValueFormat
 
     bs_at_class1Records   = atEnd bs_at_pairPosTableFormat2
 
@@ -456,15 +414,8 @@ parsePairPosTableFormat2 bs =
     class1Count     = word16_to_int bs_at_pairPosTableFormat2.class1Count
     class2Count     = word16_to_int bs_at_pairPosTableFormat2.class2Count
 
-    bs_at_classDef1 =
-      BS.U.unsafeDrop classDef1Offset $
-      expectMinLength classDef1Offset bs
-    bs_at_classDef2 =
-      BS.U.unsafeDrop classDef2Offset $
-      expectMinLength classDef2Offset bs
-
-    classDef1 = readClassDef bs_at_classDef1
-    classDef2 = readClassDef bs_at_classDef2
+    classDef1 = readClassDef (expectRecordAtOffset @S.ClassDefTableCommon classDef1Offset bs)
+    classDef2 = readClassDef (expectRecordAtOffset @S.ClassDefTableCommon classDef2Offset bs)
 
 createClassToKernMap :: Int -> Int -> (Int -> Int -> XAdvance) -> Array (PrimArray XAdvance)
 createClassToKernMap x y cont =
@@ -478,19 +429,18 @@ createClassToKernMap x y cont =
       writeArray buf_class1Records i class2Records
     unsafeFreezeArray buf_class1Records
 
-readClassDef :: ByteString -> ClassDef
-readClassDef bs =
+readClassDef :: TaggedBytes S.ClassDefTableCommon -> ClassDef
+readClassDef bs_at_classDefTableCommon  =
   case bs_at_classDefTableCommon.classFormat of
-    1 -> readClassTableFormat1 bs
-    2 -> readClassTableFormat2 bs
+    1 -> readClassTableFormat1 bs_at_classDefTableCommon
+    2 -> readClassTableFormat2 bs_at_classDefTableCommon
     _ -> throw MalformedTTF
-  where
-    bs_at_classDefTableCommon = expectRecord @S.ClassDefTableCommon bs
 
-readClassTableFormat1 :: ByteString -> ClassDef
-readClassTableFormat1 bs = ClassDefFormat1{startGlyphID, classValueArray}
+readClassTableFormat1 :: TaggedBytes S.ClassDefTableCommon -> ClassDef
+readClassTableFormat1 bs_at_classDefTableCommon = ClassDefFormat1{startGlyphID, classValueArray}
   where
-    bs_at_classDefTableFormat1 = expectRecord @S.ClassDefTableFormat1 bs
+    bs_at_classDefTableFormat1 =
+      expectRecord @S.ClassDefTableFormat1 (untagBytes bs_at_classDefTableCommon)
     startGlyphID = word16_to_int bs_at_classDefTableFormat1.startGlyphID
     glyphCount = word16_to_int bs_at_classDefTableFormat1.glyphCount
     bs_at_classValueArray =
@@ -500,8 +450,8 @@ readClassTableFormat1 bs = ClassDefFormat1{startGlyphID, classValueArray}
       let bs_at_classValue = unsafeDropTo @S.ClassValue i bs_at_classValueArray
       in word16_to_int bs_at_classValue.classValue
 
-readClassTableFormat2 :: ByteString -> ClassDef
-readClassTableFormat2 bs =
+readClassTableFormat2 :: TaggedBytes S.ClassDefTableCommon -> ClassDef
+readClassTableFormat2 bs_at_classDefTableCommon =
   createClassDefFormat2 classRangeCount \buf_startGlyphIds buf_endGlyphIds buf_classes ->
     forIndices classRangeCount \i -> do
       let
@@ -513,7 +463,8 @@ readClassTableFormat2 bs =
       writePrimArray buf_endGlyphIds i endGlyphID
       writePrimArray buf_classes i class_
   where
-    bs_at_classDefTableFormat2 = expectRecord @S.ClassDefTableFormat2 bs
+    bs_at_classDefTableFormat2 =
+      expectRecord @S.ClassDefTableFormat2 (untagBytes bs_at_classDefTableCommon)
     classRangeCount = word16_to_int bs_at_classDefTableFormat2.classRangeCount
     bs_at_classRangeRecords =
       expectMinLength (sizeOfArr @S.ClassRangeRecord classRangeCount) $
@@ -541,20 +492,22 @@ createClassDefFormat2 size cont =
 
     pure ClassDefFormat2{startGlyphIds, endGlyphIds, classes}
 
-readCoverageTable :: m -> ByteString -> CoverageTable m
-readCoverageTable meta bs =
+readCoverageTable :: GPOS_PairPosCommon -> CoverageTable
+readCoverageTable pairPosCommon =
   case bs_at_coverageTableCommon.coverageFormat of
-    1 -> readCoverageTableFormat1 meta bs
-    2 -> readCoverageTableFormat2 meta bs
+    1 -> readCoverageTableFormat1 bs_at_coverageTableCommon
+    2 -> readCoverageTableFormat2 bs_at_coverageTableCommon
     _ -> throw MalformedTTF
   where
-    bs_at_coverageTableCommon = expectRecord @S.CoverageTableCommon bs
+    bs_at_coverageTableCommon =
+      expectRecordAtOffset @S.CoverageTableCommon
+        pairPosCommon.coverageOffset
+        (untagBytes pairPosCommon.bs_at_pairPosTableCommon)
 
-readCoverageTableFormat1 :: m -> ByteString -> CoverageTable m
-readCoverageTableFormat1 meta bs =
-    MkCoverageTableFormat1{meta, glyphArray}
+readCoverageTableFormat1 :: TaggedBytes S.CoverageTableCommon -> CoverageTable
+readCoverageTableFormat1 bs_at_coverageTableCommon =
+    MkCoverageTableFormat1{glyphArray}
   where
-    bs_at_coverageTableFormat1 = expectRecord @S.CoverageTableFormat1 bs
     glyphCount = word16_to_int bs_at_coverageTableFormat1.glyphCount
     bs_at_glyphArray =
       expectMinLength (sizeOfArr @S.CoverageGlyphID glyphCount) $
@@ -562,10 +515,12 @@ readCoverageTableFormat1 meta bs =
     glyphArray = generatePrimArray glyphCount \i ->
       let bs_at_glyph = unsafeDropTo @S.CoverageGlyphID i bs_at_glyphArray
       in word16_to_int bs_at_glyph.glyphID
+    bs_at_coverageTableFormat1 =
+      expectRecord @S.CoverageTableFormat1 (untagBytes bs_at_coverageTableCommon)
 
-readCoverageTableFormat2 :: m -> ByteString -> CoverageTable m
-readCoverageTableFormat2 meta bs =
-  createCoverageTableFormat2 meta rangeCount
+readCoverageTableFormat2 :: TaggedBytes S.CoverageTableCommon -> CoverageTable
+readCoverageTableFormat2 bs_at_coverageTableCommon =
+  createCoverageTableFormat2 rangeCount
     \ buf_startGlyphIds
       buf_endGlyphIds
       buf_startCoverageIndices ->
@@ -579,22 +534,22 @@ readCoverageTableFormat2 meta bs =
       writePrimArray buf_endGlyphIds i endGlyphId
       writePrimArray buf_startCoverageIndices i startCoverageIndex
   where
-    bs_at_coverageTableFormat2 = expectRecord @S.CoverageTableFormat2 bs
     rangeCount = word16_to_int bs_at_coverageTableFormat2.rangeCount
     bs_at_rangeRecords =
       expectMinLength (sizeOfArr @S.CoverageRangeRecord rangeCount) $
       atEnd bs_at_coverageTableFormat2
+    bs_at_coverageTableFormat2 =
+      expectRecord @S.CoverageTableFormat2 (untagBytes bs_at_coverageTableCommon)
 
 createCoverageTableFormat2 ::
-  m ->
   Int ->
   ( forall s.
     MutablePrimArray s GlyphId ->
     MutablePrimArray s GlyphId ->
     MutablePrimArray s CoverageIndex ->
     ST s ()
-  ) -> CoverageTable m
-createCoverageTableFormat2 meta rangeCount cont =
+  ) -> CoverageTable
+createCoverageTableFormat2 rangeCount cont =
   runST do
     buf_startGlyphIds <- newPrimArray rangeCount
     buf_endGlyphIds <- newPrimArray rangeCount
@@ -606,64 +561,20 @@ createCoverageTableFormat2 meta rangeCount cont =
     endGlyphIds <- unsafeFreezePrimArray buf_endGlyphIds
     startCoverageIndices <- unsafeFreezePrimArray buf_startCoverageIndices
 
-    pure MkCoverageTableFormat2{meta, startGlyphIds, endGlyphIds, startCoverageIndices}
+    pure MkCoverageTableFormat2{startGlyphIds, endGlyphIds, startCoverageIndices}
 
-collectGPOS :: [Either (CoverageTable PairAdjustmentTableFormat1) (CoverageTable PairAdjustmentTableFormat2)] -> GPOS
-collectGPOS = go 0 [] 0 [] where
-  go fmt1count fmt1ct fmt2count fmt2ct (Left fmt1pa : xs) =
-      go fmt1count' fmt1ct' fmt2count fmt2ct xs where
-        fmt1count' = fmt1count + 1
-        n = fmt1count + fmt2count
-        fmt1ct' = ( n , fmt1pa) : fmt1ct
-
-  go fmt1count fmt1ct fmt2count fmt2ct (Right fmt2pa : xs) =
-      go fmt1count fmt1ct fmt2count' fmt2ct' xs where
-        fmt2count' = fmt2count + 1
-        n = fmt1count + fmt2count
-        fmt2ct' = (n , fmt2pa) : fmt2ct
-
-  go fmt1count fmt1ct fmt2count fmt2ct [] = createGPOSTable fmt1count fmt2count
-    \ buf_coverageTables
-      buf_pairAdjustmentTablesFormat1
-      buf_pairAdjustmentTablesFormat2 -> do
-        for_ (zip [0 .. ] fmt1ct) \(i, (j, ct)) -> do
-          writeArray buf_pairAdjustmentTablesFormat1 i $! ct.meta
-          let meta' = MkCoverageTableMeta PairAdjustmentFormat1 i
-          writeArray buf_coverageTables j $! ct {meta = meta'}
-
-        for_ (zip [0 .. ] fmt2ct) \(i, (j, ct)) -> do
-          writeArray buf_pairAdjustmentTablesFormat2 i $! ct.meta
-          let meta' = MkCoverageTableMeta PairAdjustmentFormat2 i
-          writeArray buf_coverageTables j $! ct {meta = meta'}
-
-createGPOSTable ::
-  Int ->
-  Int ->
-  ( forall s.
-    MutableArray s (CoverageTable CoverageTableMeta) ->
-    MutableArray s PairAdjustmentTableFormat1 ->
-    MutableArray s PairAdjustmentTableFormat2 ->
-    ST s ()
-  ) -> GPOS
-createGPOSTable fmt1count fmt2count cont =
-  runST do
-    buf_coverageTables <- newArray (fmt1count + fmt2count) (error "createGPOSTable: impossible happened!")
-    buf_pairAdjustmentTablesFormat1 <- newArray fmt1count (error "createGPOSTable: impossible happened!")
-    buf_pairAdjustmentTablesFormat2 <- newArray fmt2count (error "createGPOSTable: impossible happened!")
-
-    cont buf_coverageTables buf_pairAdjustmentTablesFormat1 buf_pairAdjustmentTablesFormat2
-
-    coverageTables <- unsafeFreezeArray buf_coverageTables
-    pairAdjustmentTablesFormat1 <- unsafeFreezeArray buf_pairAdjustmentTablesFormat1
-    pairAdjustmentTablesFormat2 <- unsafeFreezeArray buf_pairAdjustmentTablesFormat2
-
-    pure MkGPOS{coverageTables, pairAdjustmentTablesFormat1, pairAdjustmentTablesFormat2}
+collectGPOS :: [CoverageTable] -> [PairAdjustmentTable] -> GPOS
+collectGPOS coverageTables pairAdjustmentTables =
+  MkGPOS {
+    coverageTables       = arrayFromList coverageTables,
+    pairAdjustmentTables = arrayFromList pairAdjustmentTables
+  }
 
 data GPOS_FeatureRecord =
   MkGPOS_FeatureRecord {
     featureTag :: Word32,
     featureOffset :: Int
-  } deriving (Eq, Ord, Show)
+  } deriving (Eq, Ord)
 
 getFeatureRecords :: TaggedBytes S.FeatureList -> [GPOS_FeatureRecord]
 getFeatureRecords bs_at_featureList =
@@ -700,23 +611,24 @@ checkFeatureParamsOffset bs_at_featureTable r
   | bs_at_featureTable.featureParamsOffset == 0 = r
   | otherwise = throw UnsupportedTTF
 
-kernIndicesInFeatureList :: ByteString -> Int -> [Int]
-kernIndicesInFeatureList bs_at_gpos featureListOffset =
+kernIndicesInFeatureList :: TaggedBytes S.FeatureList -> [Int]
+kernIndicesInFeatureList bs_at_featureList =
   do
     MkGPOS_FeatureRecord{featureOffset} <- filterKernFeatureRecords (getFeatureRecords bs_at_featureList)
     let bs_at_featureTable = expectRecordAtOffset @S.FeatureTable featureOffset (untagBytes bs_at_featureList)
     checkFeatureParamsOffset bs_at_featureTable $
       featureLookupListIndices bs_at_featureTable
-  where
-    bs_at_featureList = expectRecordAtOffset @S.FeatureList featureListOffset bs_at_gpos
 
 data GPOS_DebugView =
   MkGPOS_DebugView {
     featureRecords :: [GPOS_FeatureRecord],
     kernIndices :: [Int],
-    lookupTables :: [(Int, GPOS_Lookup)]
+    lookupList :: GPOS_LookupList,
+    kernLookupTables :: [GPOS_Lookup],
+    pairPosCommon :: [GPOS_PairPosCommon],
+    coverageTables :: [CoverageTable],
+    pairAdjustmentTables :: [PairAdjustmentTable]
   }
-  deriving (Show)
 
 readGPOS_DebugView :: ByteString -> GPOS_DebugView
 readGPOS_DebugView bs_at_gpos =
@@ -724,7 +636,11 @@ readGPOS_DebugView bs_at_gpos =
     MkGPOS_DebugView {
       featureRecords,
       kernIndices,
-      lookupTables
+      lookupList,
+      kernLookupTables,
+      pairPosCommon,
+      coverageTables,
+      pairAdjustmentTables
     }
   where
     bs_at_gposHeader  = expectRecord @S.GPOSHeader bs_at_gpos
@@ -732,10 +648,13 @@ readGPOS_DebugView bs_at_gpos =
     lookupListOffset  = word16_to_int bs_at_gposHeader.lookupListOffset
     bs_at_featureList = expectRecordAtOffset @S.FeatureList featureListOffset bs_at_gpos
     featureRecords    = getFeatureRecords bs_at_featureList
-    kernIndices       = kernIndicesInFeatureList bs_at_gpos featureListOffset
+    kernIndices       = kernIndicesInFeatureList bs_at_featureList
     bs_at_lookupList  = expectRecordAtOffset @S.LookupList lookupListOffset bs_at_gpos
-    lookupTables      = do
-      lookupOffset <- map (getLookupOffset bs_at_lookupList) kernIndices
-      let bs_at_lookupHeader = expectRecordAtOffset @S.LookupHeader lookupOffset (untagBytes bs_at_lookupList)
-          lookupTable = getLookupTable bs_at_lookupHeader
-      [(lookupOffset, lookupTable)]
+    lookupList        = getLookupList bs_at_lookupList
+    kernLookupTables  = map (getLookupTable lookupList) kernIndices
+    pairPosCommon     = concatMap readPairPosCommon kernLookupTables
+    coverageTables    = map readCoverageTable pairPosCommon
+    pairAdjustmentTables = map readPairAdjustmentTable pairPosCommon
+
+gposFromDebugView :: GPOS_DebugView -> GPOS
+gposFromDebugView d = collectGPOS d.coverageTables d.pairAdjustmentTables
