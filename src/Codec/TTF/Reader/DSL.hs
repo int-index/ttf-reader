@@ -2,10 +2,13 @@
 {-# LANGUAGE QualifiedDo #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilyDependencies #-}
+{-# LANGUAGE AllowAmbiguousTypes #-}
+{-# LANGUAGE FunctionalDependencies #-}
+{-# LANGUAGE UndecidableInstances #-}
 module Codec.TTF.Reader.DSL where
 import Codec.TTF.Reader.Common
 import Data.Primitive.Array
-import Language.Haskell.TH.Syntax
+import Language.Haskell.TH.Syntax hiding (Prim)
 import Control.Monad.State.Strict
 import Control.Monad.Identity
 import qualified Data.ByteString as BS
@@ -14,34 +17,60 @@ import Data.Set qualified as Set
 import Control.Monad.ST
 import qualified Data.ByteString.Unsafe as BS.U
 import Language.Haskell.TH (pprint)
+import Data.Primitive.PrimArray
+import Data.Primitive.Types (Prim)
+import GHC.Records
+import GHC.TypeLits
+import Type.Reflection qualified as T
+import Data.Proxy
 
 
 newtype Ix a = MkIx Int
   deriving newtype (Num, Show, Eq)
 
+instance (KnownSymbol fld, HasField fld a b) => HasField fld (Ix a) (RawAst b) where
+  getField ix = Pure (VarE 'getField `AppTypeE` LitT (StrTyLit fldStr)) `App` ix
+    where fldStr = symbolVal (Proxy @fld)
+
 data Checkpoint
+
+data LoopAction a where
+  Next :: LoopAction a
+  Accept :: Ix a -> LoopAction a
+  deriving Show
 
 data RawAst a where
   Bind :: RawAst a -> (Ix a -> RawAst b) -> RawAst b
+  For :: (KnownVec a vec, KnownVec b vec') => Ix (vec a) -> (Ix a -> RawAst b) -> RawAst (vec' b)
   Pure :: Exp -> RawAst a
-  For :: Ix (Vec a) -> (Ix a -> RawAst b) -> RawAst (Vec b)
   App :: RawAst (a -> b) -> Ix a -> RawAst b
+  JustIx :: Ix a -> RawAst a
+  Case :: Ix a -> [(Pat, RawAst b)] -> RawAst b
 
   ParserOperations :: ParserOperations RawAst a -> RawAst a
 
 data ParserOperations f a where
   GetCheckpoint :: ParserOperations f Checkpoint
   FromCheckpoint :: Ix Checkpoint -> f a -> ParserOperations f a
-  Some :: Ix Word16 -> f a -> ParserOperations f (Vec a)
+  ApplyLoopAction :: LoopAction a -> ParserOperations f a
+  One :: Ix Word16 -> f (LoopAction a) -> ParserOperations f a
+  All :: KnownVec a vec => Ix Word16 -> f a -> ParserOperations f (vec a)
   AdjustLen :: Ix Word16 -> f a -> ParserOperations f a
   GetItem :: PrimitiveItem a -> ParserOperations f a
+  GetTaggedBytes :: (T.Typeable a, StaticSize a) => ParserOperations f (TaggedBytes a)
 
--- TODO: handle unboxed arrays
-type Vec a = Array a
+data VecType vec where
+  PrimVec :: VecType PrimArray
+  BoxedVec :: VecType Array
 
--- type family Vec a = r | r -> a where
---   Vec Word16 = PrimArray Word16
---   Vec a = Array a
+class KnownVec elem vec where
+  knownVec :: VecType vec
+
+instance KnownVec a Array where
+  knownVec = BoxedVec
+
+instance KnownVec Word16 PrimArray where
+  knownVec = PrimVec
 
 data PrimitiveItem a where
   PIWord16 :: PrimitiveItem Word16
@@ -56,8 +85,8 @@ checkpoint = ParserOperations GetCheckpoint
 fromCheckpoint :: Ix Checkpoint -> RawAst a -> RawAst a
 fromCheckpoint ch action = ParserOperations (FromCheckpoint ch action)
 
-replicateIx :: Ix Word16 -> RawAst a -> RawAst (Vec a)
-replicateIx count action = ParserOperations (Some count action)
+replicateIx :: KnownVec a vec => Ix Word16 -> RawAst a -> RawAst (vec a)
+replicateIx count action = ParserOperations (All count action)
 
 skip :: Ix Word16 -> RawAst a -> RawAst a
 skip len action = ParserOperations (AdjustLen len action)
@@ -71,8 +100,20 @@ getWord32 = ParserOperations (GetItem PIWord32)
 getTag :: RawAst Tag
 getTag = ParserOperations (GetItem PITag)
 
+pattern (:->) :: a -> b -> (a, b)
+pattern (:->) a b = (a, b)
+
 newtype Tag = MkTag BS.ByteString
   deriving Show
+
+instance StaticSize Tag where
+  sizeOf = 4
+
+instance UnsafeRead Tag where
+  unsafeRead offset =
+    MkTag . BS.copy . BS.U.unsafeTake 4 . BS.U.unsafeDrop offset
+  unsafeReadAtIndex offset index =
+    MkTag . BS.copy . BS.U.unsafeTake 4 . BS.U.unsafeDrop (index * 4) . BS.U.unsafeDrop offset
 
 (>>=) :: RawAst a -> (Ix a -> RawAst b) -> RawAst b
 (>>=) = Bind
@@ -104,8 +145,10 @@ type N = Int
 
 data NormalizedAst (p :: NAPass) a where
   Let :: (Ix a) -> NormalizedAst p a -> NormalizedAst p b -> NormalizedAst p b
+  NFor :: (KnownVec a vec, KnownVec b vec') => (Ix (vec a)) -> (Ix a) -> NormalizedAst p b -> NormalizedAst p (vec' b)
   NApp :: NormalizedApp a -> NormalizedAst p a
-  NFor :: (Ix (Vec a)) -> (Ix a) -> NormalizedAst p b -> NormalizedAst p (Vec b)
+  NJustIx :: Ix a -> NormalizedAst p a
+  NCase :: Ix a -> [(Pat, NormalizedAst p b)] -> NormalizedAst p b
   NParserOperations :: ParserOperations (NormalizedAst p) a -> NormalizedAst p a
 
   SizeCheck :: SizeCheckDescr -> NormalizedAst Checked a -> NormalizedAst Checked a
@@ -149,9 +192,12 @@ normalizeApplication _ = error "Illegal application"
 
 normalizeParserOperations :: ParserOperations RawAst a -> State NormalizationState (ParserOperations (NormalizedAst Stock) a)
 normalizeParserOperations GetCheckpoint = pure GetCheckpoint
+normalizeParserOperations GetTaggedBytes = pure GetTaggedBytes
 normalizeParserOperations (GetItem x) = pure (GetItem x)
 normalizeParserOperations (FromCheckpoint x p) = FromCheckpoint x <$> normalizeASTState p
-normalizeParserOperations (Some x p) = Some x <$> normalizeASTState p
+normalizeParserOperations (ApplyLoopAction la) = pure (ApplyLoopAction la)
+normalizeParserOperations (One x p) = One x <$> normalizeASTState p
+normalizeParserOperations (All x p) = All x <$> normalizeASTState p
 normalizeParserOperations (AdjustLen x p) = AdjustLen x <$> normalizeASTState p
 
 normalizeAST :: RawAst a -> NormalizedAst Stock a
@@ -169,6 +215,11 @@ normalizeASTState (For vec lam) = do
   lam' <- normalizeASTState (lam n)
   pure (NFor vec n lam')
 
+normalizeASTState (Case ix alts) = do
+  alts' <- traverse (traverse normalizeASTState) alts
+  pure (NCase ix alts')
+
+normalizeASTState (JustIx ix) = pure (NJustIx ix)
 normalizeASTState x@Pure{} = pure (NApp $ normalizeApplication x)
 normalizeASTState x@App{} = pure (NApp $ normalizeApplication x)
 
@@ -205,13 +256,17 @@ addSizeChecks' scope expr = addCheck checkRes expr' where
   addCheck (Dynamic descr) x = SizeCheck descr x
   addCheck (Static descr) x = SizeCheck descr x
 
-insertIx :: Set Int -> Ix a -> Set Int
+insertIx :: Set N -> Ix a -> Set Int
 insertIx set (MkIx n) = Set.insert n set
+
+elemIx :: Ix a -> Set N -> Bool
+elemIx (MkIx n) set = n `elem` set
 
 checkSize :: Set N -> Set N -> NormalizedAst Stock a -> (CheckResult, NormalizedAst Checked a)
 checkSize staticScope = go where
   go :: Set N -> NormalizedAst Stock a -> (CheckResult, NormalizedAst Checked a)
-  go _ (NApp x) = (mempty, NApp x)
+  go _ (NApp x) = pure $ NApp x
+  go _ (NJustIx ix) = pure (NJustIx ix)
 
   go dynamicScope (Let n bind expr)
     | Dynamic{} <- bindCheckRes =
@@ -225,18 +280,30 @@ checkSize staticScope = go where
   go dynamicScope (NFor vec n lam) =
     NFor vec n <$> go (insertIx dynamicScope n) lam
 
+  go dynamicScope (NCase ix alts) =
+    pure $ NCase ix ((fmap . fmap) (addSizeChecks' dynamicScope) alts)
+
   go dynamicScope (NParserOperations po) = goPO dynamicScope po
 
 
   goPO :: Set N -> ParserOperations (NormalizedAst Stock) a -> (CheckResult, NormalizedAst Checked a)
   goPO _ GetCheckpoint = pure (NParserOperations GetCheckpoint)
+  goPO _ (GetTaggedBytes @tag) = (Static $ Constant (sizeOf @tag), NParserOperations GetTaggedBytes)
+  goPO _ (ApplyLoopAction la) = pure (NParserOperations $ ApplyLoopAction la)
 
-  goPO dynamicScope some'@(Some (MkIx n) p)
-    | n `elem` staticScope =
+  goPO dynamicScope all'@(All n p)
+    | n `elemIx` staticScope =
       let
         (innerCheck, p') = go dynamicScope p
-      in (mulCheckRes n innerCheck, NParserOperations $ Some (MkIx n) p')
-    | otherwise = (Dynamic mempty, addSizeChecks' dynamicScope $ NParserOperations some')
+      in (mulCheckRes n innerCheck, NParserOperations $ All n p')
+    | otherwise = (Dynamic mempty, addSizeChecks' dynamicScope $ NParserOperations all')
+
+  goPO dynamicScope one_@(One n p)
+    | n `elemIx` staticScope =
+      let
+        (innerCheck, p') = go dynamicScope p
+      in (mulCheckRes n innerCheck, NParserOperations $ One n p')
+    | otherwise = (Dynamic mempty, addSizeChecks' dynamicScope $ NParserOperations one_)
 
   goPO dynamicScope (FromCheckpoint ix f) =
     let f' = addSizeChecks' dynamicScope f
@@ -253,10 +320,10 @@ checkSize staticScope = go where
     | otherwise = (Dynamic mempty, addSizeChecks' dynamicScope $ NParserOperations adjustLen)
   goPO _ (GetItem item) = (Static (Constant (itemSize item)), NParserOperations $ GetItem item)
 
-mulCheckRes :: N -> CheckResult -> CheckResult
+mulCheckRes :: (Ix a) -> CheckResult -> CheckResult
 mulCheckRes _ None = None
-mulCheckRes n (Dynamic r) = Dynamic (Mult (Ref n) r)
-mulCheckRes n (Static r) = Static (Mult (Ref n) r)
+mulCheckRes (MkIx n) (Dynamic r) = Dynamic (Mult (Ref n) r)
+mulCheckRes (MkIx n) (Static r) = Static (Mult (Ref n) r)
 
 itemSize :: PrimitiveItem a -> Int
 itemSize PIWord16 = 2
@@ -286,40 +353,49 @@ sFromST p = state \bs -> runST $ runStateT p bs
 sToST :: P a -> StateT BS.ByteString (ST s) a
 sToST p_ = StateT \bs -> pure $ runState p_ bs
 
-pSome :: Word16 -> P a -> P (Vec a)
-pSome len p = sFromST do
-  arr <- newArray (fromIntegral len) (error "pSome")
+pOne :: Word16 -> P (Maybe a) -> P a
+pOne = undefined
+
+pAllArray :: Word16 -> P a -> P (Array a)
+pAllArray len p = sFromST do
+  arr <- newArray (fromIntegral len) (error "pAll")
   forIndices (fromIntegral len) \i -> do
     res <- sToST p
     writeArray arr i res
   unsafeFreezeArray arr
 
+pAllPrimArray :: Prim a => Word16 -> P a -> P (PrimArray a)
+pAllPrimArray len p = sFromST do
+  arr <- newPrimArray (fromIntegral len)
+  forIndices (fromIntegral len) \i -> do
+    res <- sToST p
+    writePrimArray arr i res
+  unsafeFreezePrimArray arr
+
 pAdjustLen :: Word16 -> P ()
 pAdjustLen len = modify (BS.U.unsafeDrop (fromIntegral len))
 
+pGetTaggedBytes :: forall a. (StaticSize a) => P (TaggedBytes a)
+pGetTaggedBytes = state \bs ->
+  let bs' = BS.U.unsafeDrop (sizeOf @a) bs
+  in (TagBytes bs, bs')
+{-# INLINE pGetTaggedBytes #-}
+
+getStaticSized :: forall a. (StaticSize a, UnsafeRead a) => P a
+getStaticSized = unsafeRead 0 . untagBytes <$> pGetTaggedBytes @a
+{-# INLINE getStaticSized #-}
+
 pGetWord16 :: P Word16
-pGetWord16 = state \bs ->
-  let
-    w16 = unsafeRead 0 bs
-    bs' = BS.U.unsafeDrop 2 bs
-  in (w16, bs')
+pGetWord16 = getStaticSized
 
 pGetWord32 :: P Word32
-pGetWord32 = state \bs ->
-  let
-    w32 = unsafeRead 0 bs
-    bs' = BS.U.unsafeDrop 4 bs
-  in (w32, bs')
+pGetWord32 = getStaticSized
 
 pGetTag :: P Tag
-pGetTag = state \bs ->
-  let
-    tag = MkTag $ BS.copy $ BS.U.unsafeTake 4 bs
-    bs' = BS.U.unsafeDrop 4 bs
-  in (tag, bs')
+pGetTag = getStaticSized
 
-pFor :: Vec a -> (a -> P b) -> P (Vec b)
-pFor vec lam = sFromST do
+pForAA :: Array a -> (a -> P b) -> P (Array b)
+pForAA vec lam = sFromST do
   let len = sizeofArray vec
   arr <- newArray len (error "pFor")
   forIndices len \i -> do
@@ -327,32 +403,82 @@ pFor vec lam = sFromST do
     writeArray arr i res
   unsafeFreezeArray arr
 
+pForPP :: (Prim a, Prim b) => PrimArray a -> (a -> P b) -> P (PrimArray b)
+pForPP vec lam = sFromST do
+  let len = sizeofPrimArray vec
+  arr <- newPrimArray len
+  forIndices len \i -> do
+    res <- sToST (lam (indexPrimArray vec i))
+    writePrimArray arr i res
+  unsafeFreezePrimArray arr
+
+pForAP :: Prim b => Array a -> (a -> P b) -> P (PrimArray b)
+pForAP vec lam = sFromST do
+  let len = sizeofArray vec
+  arr <- newPrimArray len
+  forIndices len \i -> do
+    res <- sToST (lam (indexArray vec i))
+    writePrimArray arr i res
+  unsafeFreezePrimArray arr
+
+pForPA :: Prim a => PrimArray a -> (a -> P b) -> P (Array b)
+pForPA vec lam = sFromST do
+  let len = sizeofPrimArray vec
+  arr <- newArray len (error "pFor")
+  forIndices len \i -> do
+    res <- sToST (lam (indexPrimArray vec i))
+    writeArray arr i res
+  unsafeFreezeArray arr
+
 extractExp :: NormalizedAst Checked a -> Exp
 extractExp = mkExprFromStmts . go where
+  go (Let n bind@NApp{} expr) = (LetS [ValD (VarP (nameIx n)) (NormalB $ extractExp bind) []]) : go expr
   go (Let n bind expr) = (BindS (VarP (nameIx n)) (extractExp bind)) : go expr
+  go (NJustIx ix) = noBind (VarE (nameIx ix))
   go (NApp app) = noBind (AppE (VarE 'pure) (buildApp app))
   go (NParserOperations po) = goPO po
   go (SizeCheck descr expr) = NoBindS (VarE 'pCheckSize `AppE` mkCheck descr) : go expr
-  go (NFor vec n lam) =
-    noBind (VarE 'pFor `AppE` (VarE (nameIx vec)) `AppE` (LamE [VarP (nameIx n)] (extractExp lam)))
+  go (NCase scrutinee alts) =
+    noBind $ CaseE (VarE (nameIx scrutinee)) (map (\(pat, expr) -> Match pat (NormalB $ extractExp expr) []) alts)
+  go (NFor @a @vec @b @vec' vec n lam) =
+    noBind (VarE forName `AppE` (VarE (nameIx vec)) `AppE` (LamE [VarP (nameIx n)] (extractExp lam)))
+    where
+      forName = case (knownVec @a @vec, knownVec @b @vec') of
+        (BoxedVec, BoxedVec) -> 'pForAA
+        (PrimVec, PrimVec) -> 'pForPP
+        (PrimVec, BoxedVec) -> 'pForPA
+        (BoxedVec, PrimVec) -> 'pForAP
 
   noBind x = [NoBindS x]
 
   goPO :: ParserOperations (NormalizedAst Checked) a -> [Stmt]
   goPO GetCheckpoint = noBind (VarE 'pGetCheckpoint)
-  goPO (FromCheckpoint ch expr) = noBind $ VarE 'pFromCheckpoint `AppE` VarE (nameIx ch) `AppE` extractExp expr
-  goPO (Some ix expr) = noBind $ VarE 'pSome `AppE` VarE (nameIx ix) `AppE` extractExp expr
-  goPO (AdjustLen ix expr) = NoBindS (VarE 'pAdjustLen `AppE` VarE (nameIx ix)) : go expr
+  goPO (GetTaggedBytes @tag) = noBind (VarE 'pGetTaggedBytes `AppTypeE` typeRepToTHType (T.typeRep @tag))
+  goPO (FromCheckpoint ch expr) = noBind $ VarE 'pFromCheckpoint `AppE` varIx ch `AppE` extractExp expr
+  goPO (AdjustLen ix expr) = NoBindS (VarE 'pAdjustLen `AppE` varIx ix) : go expr
   goPO (GetItem item) = noBind $ VarE $ buildGetItem item
+  goPO (ApplyLoopAction la) = noBind (buildLoopAction la)
+  goPO (One ix expr) = noBind $ VarE 'pOne `AppE` (varIx ix) `AppE` extractExp expr
+  goPO (All @a @vec ix expr) = noBind $ VarE allName `AppE` varIx ix `AppE` extractExp expr
+    where
+      allName = case knownVec @a @vec of
+        PrimVec -> 'pAllPrimArray
+        BoxedVec -> 'pAllArray
 
   nameIx (MkIx n) = name_ n
+
+  varIx ix = VarE (nameIx ix)
 
   name_ :: N -> Name
   name_ n = mkName ("x" <> show n)
 
   buildApp :: NormalizedApp a -> Exp
   buildApp (NAHead n) = n
-  buildApp (NAApp app n) = buildApp app `AppE` VarE (nameIx n)
+  buildApp (NAApp app n) = buildApp app `AppE` varIx n
+
+  typeRepToTHType :: T.TypeRep a -> Type
+  typeRepToTHType (T.Con c) = ConT (mkName (show c))
+  typeRepToTHType (T.App f arg) = typeRepToTHType f `AppT` typeRepToTHType arg
 
   mkCheck (Constant n) = LitE (IntegerL (fromIntegral n))
   mkCheck (Ref n) = VarE (name_ n)
@@ -369,9 +495,11 @@ extractExp = mkExprFromStmts . go where
   mkExprFromStmts [NoBindS epxr] = epxr
   mkExprFromStmts stmts = DoE Nothing stmts
 
+  buildLoopAction :: LoopAction a -> Exp
+  buildLoopAction Next = VarE 'pure `AppE` ConE 'Nothing
+  buildLoopAction (Accept ix) = VarE 'pure `AppE` (ConE 'Just `AppE` varIx ix)
 
 -- ** Demo
-
 
 data TTFDirectory = MkTTFDirectory
   { sfntVersion   :: Word32
@@ -419,7 +547,6 @@ parseTTFTableRecord = Codec.TTF.Reader.DSL.do
     `App` offset
     `App` length_
 
-
 compileRawAst :: RawAst a -> Exp
 compileRawAst = extractExp . addSizeChecks . normalizeAST
 
@@ -434,7 +561,7 @@ do {pCheckSize 12;
     x3 <- pGetWord16;
     x4 <- pGetWord16;
     x5 <- do {pCheckSize (x1 * 16);
-              pSome x1 (do {x6 <- pGetTag;
+              pAll x1 (do {x6 <- pGetTag;
                             x7 <- pGetWord32;
                             x8 <- pGetWord32;
                             x9 <- pGetWord32;

@@ -145,6 +145,15 @@ type StaticSize :: Type -> Constraint
 class StaticSize tag where
   sizeOf :: Int
 
+instance StaticSize Word16 where
+  sizeOf = 2
+
+instance StaticSize Word32 where
+  sizeOf = 4
+
+instance StaticSize Int16 where
+  sizeOf = 2
+
 type StaticOffset :: Symbol -> Type -> Type -> Constraint
 class StaticOffset fld tag a | fld tag -> a where
   offsetTo :: Int
