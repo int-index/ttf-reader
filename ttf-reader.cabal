@@ -44,6 +44,7 @@ library
     Codec.TTF.Reader.MaxP
     Codec.TTF.Reader.Kern
     Codec.TTF.Reader.GPOS
+    Codec.TTF.Reader.DSL
   other-modules:
     Codec.TTF.Reader.Schema.TableDirectory
     Codec.TTF.Reader.Schema.CMap
@@ -56,7 +57,10 @@ library
     containers,
     bytestring,
     primitive,
-    deepseq
+    deepseq,
+    template-haskell,
+    containers,
+    mtl
   hs-source-dirs:   src
   ghc-options: -Wall -funbox-strict-fields
 
