@@ -155,8 +155,8 @@ checkpoint = GetCheckpoint
 fromCheckpoint :: Ix Checkpoint -> RawAst a -> RawAst a
 fromCheckpoint ch action = FromCheckpoint ch action
 
-replicateIx :: (AsIx ix, KnownVec a vec, ToInt int) => ix int -> RawAst a -> RawAst (vec a)
-replicateIx count action = asIx (\count' -> asIx (\countInt -> All countInt action) (toInt (Id count'))) count
+replicateIx :: (AsIx ix, KnownVec a vec) => ix Int -> RawAst a -> RawAst (vec a)
+replicateIx count action = asIx (\count' -> All count' action) count
 
 one_ :: AsIx ix => ix Word16 -> RawAst (LoopAction a) -> RawAst a
 one_ iterations action = asIx (\iterations' -> One iterations' action) iterations
@@ -323,6 +323,7 @@ normalizeAst :: RawAst a -> Ast Normalised a
 normalizeAst ast = normalizeAstM ast `evalState` 0
 
 normalizeAstM :: RawAst a -> State NormalizationState (Ast Normalised a)
+normalizeAstM (RBind (Id ix) cont) = normalizeAstM (cont ix)
 normalizeAstM (RBind var cont) = do
   i <- nextName
   nvar <- normalizeAstM var
@@ -387,9 +388,9 @@ addSizeChecks' scope expr = addCheck checkRes expr' where
   (checkRes, expr') = checkSize scope scope expr
 
 addCheck :: CheckResult -> Ast Checked a -> Ast Checked a
-addCheck None x = x
-addCheck (Dynamic descr) x = SizeCheck descr x
-addCheck (Static descr) x = SizeCheck descr x
+addCheck (Dynamic descr) x | descr /= mempty = SizeCheck descr x
+addCheck (Static descr) x | descr /= mempty = SizeCheck descr x
+addCheck _ x = x
 
 insertIx :: Set N -> Ix a -> Set Int
 insertIx set (MkIx n) = Set.insert n set
@@ -684,7 +685,7 @@ extractExp = mkExprFromStmts . go where
 
 data TTFDirectory = MkTTFDirectory
   { sfntVersion   :: Word32
-  , numTables     :: Word16
+  , numTables     :: Int
   , searchRange   :: Word16
   , entrySelector :: Word16
   , rangeShift    :: Word16
@@ -703,7 +704,7 @@ data TTFTableRecord = MkTTFTableRecord
 parseTTFDirectory :: RawAst TTFDirectory
 parseTTFDirectory = Codec.TTF.Reader.DSL.do
   sfntVersion <- getWord32
-  numTables <- getWord16
+  numTables <- toInt getWord16
   searchRange <- getWord16
   entrySelector <- getWord16
   rangeShift <- getWord16

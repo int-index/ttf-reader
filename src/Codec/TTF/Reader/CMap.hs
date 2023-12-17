@@ -8,6 +8,7 @@ module Codec.TTF.Reader.CMap
     lookupGlyphId,
     readCMap,
     readCMapDSL,
+    readEncodingSubtableFormat4DSL,
   ) where
 
 import Data.Word
@@ -298,7 +299,7 @@ readEncodingSubtableFormat4DSL :: RawAst CMap
 readEncodingSubtableFormat4DSL = DSL.do
   DSL.skip @Int 4
   segCountX2 <- DSL.getWord16
-  segCount <- DSL.pure_ [||div2||] segCountX2
+  segCount <- DSL.toInt $ DSL.pure_ [||div2||] segCountX2
   DSL.skip @Int 6
 
   endCodes       <- DSL.replicateIx segCount (DSL.toInt DSL.getWord16)
