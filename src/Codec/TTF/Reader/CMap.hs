@@ -1,9 +1,13 @@
+{-# LANGUAGE QualifiedDo #-}
+{-# LANGUAGE TemplateHaskell #-}
+{-# OPTIONS_GHC -Wno-unused-do-bind #-}
 module Codec.TTF.Reader.CMap
   ( CMap,
     GlyphId,
     Int(NoGlyphId),
     lookupGlyphId,
     readCMap,
+    readCMapDSL,
   ) where
 
 import Data.Word
@@ -18,6 +22,9 @@ import qualified Data.Char as Char
 
 import Codec.TTF.Reader.Common
 import qualified Codec.TTF.Reader.Schema.CMap as S
+import Codec.TTF.Reader.DSL (RawAst)
+import Codec.TTF.Reader.DSL qualified as DSL
+import Codec.TTF.Reader.DSL.Alts qualified as Alts
 
 type GlyphId = Int
 
@@ -32,7 +39,7 @@ data CMap =
     (PrimArray Int)   -- idDeltas        (length = segCount)
     (PrimArray Int)   -- idRangeOffsets  (length = segCount)
     (PrimArray Int)   -- glyphIdArray    (unknown length)
-  deriving Show
+  deriving (Show, Eq)
 
 instance NFData CMap where
   rnf (MkCMapFormat4 a b c d e) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d `seq` rnf e
@@ -262,3 +269,50 @@ readEncodingSubtableFormat4 bs =
 
     -- The rest of the ByteString stores the glyphIdArray
     glyphIdCount = BS.length bs_at_glyphIdArray `div` 2
+
+readCMapDSL :: RawAst CMap
+readCMapDSL = DSL.do
+  start <- DSL.checkpoint
+  DSL.skip @Int 2
+  numTables <- DSL.getWord16
+  subtableOffset <- DSL.one_ numTables DSL.do
+    platformID     <- DSL.getWord16
+    encodingID     <- DSL.getWord16
+    subtableOffset <- DSL.getWord32
+    DSL.ifThenElse (DSL.pure_ [||isUnicodeSubtable||] platformID encodingID)
+      (DSL.accept subtableOffset)
+      DSL.next
+  DSL.fromCheckpoint start
+  DSL.skip subtableOffset
+  readEncodingSubtableDSL
+
+readEncodingSubtableDSL :: RawAst CMap
+readEncodingSubtableDSL = DSL.do
+  format <- DSL.getWord16
+  DSL.case_ format Alts.do
+    [p|4|] DSL.:-> readEncodingSubtableFormat4DSL
+    [p|_|] DSL.:-> DSL.ThrowUnsupportedTTF
+    Alts.endAlts
+
+readEncodingSubtableFormat4DSL :: RawAst CMap
+readEncodingSubtableFormat4DSL = DSL.do
+  DSL.skip @Int 4
+  segCountX2 <- DSL.getWord16
+  segCount <- DSL.pure_ [||div2||] segCountX2
+  DSL.skip @Int 6
+
+  endCodes       <- DSL.replicateIx segCount (DSL.toInt DSL.getWord16)
+  DSL.skip @Int 2
+  startCodes     <- DSL.replicateIx segCount (DSL.toInt DSL.getWord16)
+  idDeltas       <- DSL.replicateIx segCount (DSL.toInt DSL.getInt16)
+  idRangeOffsets <- DSL.replicateIx segCount (DSL.toInt DSL.getInt16)
+
+  rest         <- DSL.checkpoint
+  glyphLength  <- DSL.pure_ [||BS.length||] rest
+  glyphCount   <- DSL.pure_ [||div2||] glyphLength
+  glyphIdArray <- DSL.replicateIx glyphCount (DSL.toInt DSL.getWord16)
+
+  DSL.pure_ [||MkCMapFormat4||] endCodes startCodes idDeltas idRangeOffsets glyphIdArray
+
+div2 :: Integral a => a -> a
+div2 x = div x 2

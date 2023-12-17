@@ -45,6 +45,7 @@ library
     Codec.TTF.Reader.Kern
     Codec.TTF.Reader.GPOS
     Codec.TTF.Reader.DSL
+    Codec.TTF.Reader.DSL.Alts
   other-modules:
     Codec.TTF.Reader.Schema.TableDirectory
     Codec.TTF.Reader.Schema.CMap
