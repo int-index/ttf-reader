@@ -12,11 +12,11 @@ normalizeApplication (RApp nested i) =
   let !h = normalizeApplication nested in NAApp h i
 normalizeApplication _ = error "Illegal application"
 
-
 normalizeAst :: RawAst a -> Ast Normalised a
 normalizeAst ast = normalizeAstM ast `evalState` 0
 
 normalizeAstM :: RawAst a -> State NormalizationState (Ast Normalised a)
+-- Interesting stuff
 normalizeAstM (RBind (Id ix) cont) = normalizeAstM (cont ix)
 normalizeAstM (RBind var cont) = do
   i <- nextName
@@ -33,26 +33,29 @@ normalizeAstM (Case ix alts) = do
   alts' <- traverse (traverse normalizeAstM) alts
   pure (Case ix alts')
 
-normalizeAstM (JustIx ix) = pure (JustIx ix)
+-- Application normalization
 normalizeAstM x@RPure{} = pure (App $ normalizeApplication x)
 normalizeAstM x@RApp{} = pure (App $ normalizeApplication x)
 
-normalizeAstM GetCheckpoint = pure GetCheckpoint
-normalizeAstM ThrowUnsupportedTTF = pure ThrowUnsupportedTTF
-normalizeAstM (GetItem x) = pure (GetItem x)
+-- Just recursive calls
 normalizeAstM (FromCheckpoint x p) = FromCheckpoint x <$> normalizeAstM p
-normalizeAstM (ApplyLoopAction la) = pure (ApplyLoopAction la)
 normalizeAstM (One x p) = One x <$> normalizeAstM p
 normalizeAstM (All x p) = All x <$> normalizeAstM p
 normalizeAstM (AdjustLen x p) = AdjustLen x <$> normalizeAstM p
 normalizeAstM (Let i nvar expr) = Let i <$> normalizeAstM nvar <*> normalizeAstM expr
 normalizeAstM (For vec i expr) = For vec i <$> normalizeAstM expr
-normalizeAstM (App app) = pure (App app)
 normalizeAstM (SkipConst val inner) = SkipConst val <$> normalizeAstM inner
 normalizeAstM (Debug s expr) = Debug s <$> normalizeAstM expr
+
+-- Trivial normalization
+normalizeAstM GetCheckpoint = pure GetCheckpoint
+normalizeAstM ThrowUnsupportedTTF = pure ThrowUnsupportedTTF
+normalizeAstM (GetItem x) = pure (GetItem x)
+normalizeAstM (ApplyLoopAction la) = pure (ApplyLoopAction la)
+normalizeAstM (App app) = pure (App app)
+normalizeAstM (JustIx ix) = pure (JustIx ix)
 normalizeAstM (Id ix) = pure (Id ix)
 normalizeAstM InputLen = pure InputLen
-
 
 nextName :: Monad m => StateT NormalizationState m (Ix a)
 nextName = do
