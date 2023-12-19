@@ -1,6 +1,9 @@
 {-# LANGUAGE QualifiedDo, TemplateHaskell #-}
 {-# OPTIONS_GHC -Wno-unused-do-bind #-}
-module Codec.TTF.Reader.Description.CMap where
+module Codec.TTF.Reader.Description.CMap (
+    readCMapDSL,
+    CMap(..)
+  ) where
 
 import Data.Primitive.PrimArray
 import Control.DeepSeq

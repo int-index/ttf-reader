@@ -7,6 +7,7 @@ module Codec.TTF.Reader.CMap
     Int(NoGlyphId),
     lookupGlyphId,
     readCMap,
+    readCMap',
   ) where
 
 import Control.Exception
@@ -17,6 +18,10 @@ import qualified Data.Char as Char
 import Codec.TTF.Reader.Common
 import Codec.TTF.Reader.DSL qualified as DSL
 import Codec.TTF.Reader.Description.CMap
+import qualified Codec.TTF.Reader.Schema.CMap as S
+import Control.Monad.ST
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Unsafe as BS.U
 
 type GlyphId = Int
 
@@ -144,3 +149,110 @@ it before saving it into the file.
 
 readCMap :: ByteString -> CMap
 readCMap = $$(DSL.compileDSL readCMapDSL)
+
+readCMap' :: ByteString -> CMap
+readCMap' bs = readEncodingSubtable subtableOffset bs
+  where
+    bs_at_cmapHeader = expectRecord @S.CMapHeader bs
+    bs_at_encodingRecords = atEnd bs_at_cmapHeader
+
+    numTables      = word16_to_int bs_at_cmapHeader.numTables
+    subtableOffset = readSubtableOffset numTables bs_at_encodingRecords
+
+readSubtableOffset :: Int -> ByteString -> Int
+readSubtableOffset numTables bs = find_unicode_subtable 0
+  where
+    -- Linear search to find the first Unicode subtable.
+    find_unicode_subtable i | i < numTables =
+      if isUnicodeSubtable platformID encodingID then
+        subtableOffset
+      else
+        find_unicode_subtable (i+1)
+      where
+        bs_at_encodingRecord = unsafeDropTo @S.EncodingRecord i bs_at_encodingRecords
+        platformID     = bs_at_encodingRecord.platformID
+        encodingID     = bs_at_encodingRecord.encodingID
+        subtableOffset = word32_to_int bs_at_encodingRecord.subtableOffset
+    find_unicode_subtable _ = throw UnsupportedTTF
+
+    bs_at_encodingRecords = expectMinLength (sizeOfArr @S.EncodingRecord numTables) bs
+
+isUnicodeSubtable :: Word16 -> Word16 -> Bool
+isUnicodeSubtable platformID encodingID =
+  (platformID == 0 && encodingID >= 0 && encodingID <= 4) ||
+  (platformID == 3 && encodingID == 1)
+
+readEncodingSubtable :: Int -> ByteString -> CMap
+readEncodingSubtable subtableOffset bs =
+  case bs_at_header.format of
+    4 -> readEncodingSubtableFormat4 (untagBytes bs_at_header)
+    _ -> throw UnsupportedTTF
+  where
+    bs_at_header = expectRecordAtOffset @S.CMapSubtableHeader subtableOffset bs
+
+readEncodingSubtableFormat4 :: ByteString -> CMap
+readEncodingSubtableFormat4 bs =
+  createCMapFormat4 segCount glyphIdCount
+    \buf_endCodes buf_startCodes buf_idDeltas buf_idRangeOffsets buf_glyphIdArray -> do
+      forIndices segCount \i -> do
+        let endCode       = word16_to_int (unsafeReadAtIndex 0 i bs_at_endCodes)
+            startCode     = word16_to_int (unsafeReadAtIndex 0 i bs_at_startCodes)
+            idDelta       = int16_to_int  (unsafeReadAtIndex 0 i bs_at_idDeltas)
+            idRangeOffset = word16_to_int (unsafeReadAtIndex 0 i bs_at_idRangeOffsets)
+        writePrimArray buf_endCodes       i endCode
+        writePrimArray buf_startCodes     i startCode
+        writePrimArray buf_idDeltas       i idDelta
+        writePrimArray buf_idRangeOffsets i idRangeOffset
+      forIndices glyphIdCount \i -> do
+        let glyphId = word16_to_int (unsafeReadAtIndex 0 i bs_at_glyphIdArray)
+        writePrimArray buf_glyphIdArray i glyphId
+  where
+    format4_segments_size = 8 * segCount + 2
+
+    at_endCodes       = 0
+    at_startCodes     = 2 * segCount + 2
+    at_idDeltas       = 4 * segCount + 2
+    at_idRangeOffsets = 6 * segCount + 2
+    at_glyphIdArray   = format4_segments_size
+
+    bs_at_header = expectRecord @S.CMapSubtableFormat4Header bs
+    bs_at_segments =
+      expectMinLength format4_segments_size $
+      atEnd bs_at_header
+
+    segCount = word16_to_int bs_at_header.segCountX2 `div` 2
+
+    !bs_at_endCodes       = BS.U.unsafeDrop at_endCodes       bs_at_segments
+    !bs_at_startCodes     = BS.U.unsafeDrop at_startCodes     bs_at_segments
+    !bs_at_idDeltas       = BS.U.unsafeDrop at_idDeltas       bs_at_segments
+    !bs_at_idRangeOffsets = BS.U.unsafeDrop at_idRangeOffsets bs_at_segments
+    !bs_at_glyphIdArray   = BS.U.unsafeDrop at_glyphIdArray   bs_at_segments
+
+    -- The rest of the ByteString stores the glyphIdArray
+    glyphIdCount = BS.length bs_at_glyphIdArray `div` 2
+
+createCMapFormat4 ::
+  Int ->      -- segCount
+  Int ->      -- glyphIdCount
+  ( forall s.
+    MutablePrimArray s Int ->
+    MutablePrimArray s Int ->
+    MutablePrimArray s Int ->
+    MutablePrimArray s Int ->
+    MutablePrimArray s Int ->
+    ST s ()
+  ) -> CMap
+createCMapFormat4 segCount glyphIdCount cont =
+  runST do
+    buf_endCodes       <- newPrimArray segCount
+    buf_startCodes     <- newPrimArray segCount
+    buf_idDeltas       <- newPrimArray segCount
+    buf_idRangeOffsets <- newPrimArray segCount
+    buf_glyphIdArray   <- newPrimArray glyphIdCount
+    cont buf_endCodes buf_startCodes buf_idDeltas buf_idRangeOffsets buf_glyphIdArray
+    endCodes       <- unsafeFreezePrimArray buf_endCodes
+    startCodes     <- unsafeFreezePrimArray buf_startCodes
+    idDeltas       <- unsafeFreezePrimArray buf_idDeltas
+    idRangeOffsets <- unsafeFreezePrimArray buf_idRangeOffsets
+    glyphIdArray   <- unsafeFreezePrimArray buf_glyphIdArray
+    return (MkCMapFormat4 endCodes startCodes idDeltas idRangeOffsets glyphIdArray)
