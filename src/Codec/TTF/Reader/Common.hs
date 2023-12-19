@@ -10,6 +10,7 @@ module Codec.TTF.Reader.Common
     expectMinLength,
     word16_to_int,
     word32_to_int,
+    word_to_int,
     int16_to_int,
     Word16,
     Word32,
@@ -128,6 +129,10 @@ word16_to_int = fromIntegral
 word32_to_int :: Word32 -> Int
 word32_to_int = fromIntegral
 {-# INLINE word32_to_int #-}
+
+word_to_int :: Word -> Int
+word_to_int = fromIntegral
+{-# INLINE word_to_int #-}
 
 int16_to_int :: Int16 -> Int
 int16_to_int = fromIntegral

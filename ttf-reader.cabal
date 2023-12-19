@@ -44,8 +44,18 @@ library
     Codec.TTF.Reader.MaxP
     Codec.TTF.Reader.Kern
     Codec.TTF.Reader.GPOS
+  other-modules:
     Codec.TTF.Reader.DSL
+    Codec.TTF.Reader.DSL.Ast
+    Codec.TTF.Reader.DSL.Check
+    Codec.TTF.Reader.DSL.Compile
+    Codec.TTF.Reader.DSL.Normalization
+    Codec.TTF.Reader.DSL.Runtime
+    Codec.TTF.Reader.DSL.Syntax
+    Codec.TTF.Reader.DSL.Utils
     Codec.TTF.Reader.DSL.Alts
+  other-modules:
+    Codec.TTF.Reader.Description.CMap
   other-modules:
     Codec.TTF.Reader.Schema.TableDirectory
     Codec.TTF.Reader.Schema.CMap
