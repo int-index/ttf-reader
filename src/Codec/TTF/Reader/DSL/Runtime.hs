@@ -14,7 +14,6 @@ module Codec.TTF.Reader.DSL.Runtime where
 
 import Codec.TTF.Reader.Common
 import Data.Primitive.Array
-import qualified Data.ByteString as BS
 import qualified Data.ByteString.Internal as BS
 import Control.Monad.ST
 import Data.Primitive.PrimArray
@@ -45,11 +44,13 @@ instance Monad P where
 runP :: P a -> BS.ByteString -> a
 runP (MkP p) (BS.BS fptr (I# length_)) = unsafePerformIO $ withForeignPtr fptr
   \ (Ptr addr) -> IO \s ->
-  let !(# (# _, _, s1 #), res #) = p (# addr, length_, s #) in (# s1, res #)
+    case p (# addr, length_, s #) of
+      (# (# _, _, s1 #), res #) -> (# s1, res #)
 
 pModify :: ( (# Addr#, Int# #) -> (# Addr#, Int# #)) -> P ()
 pModify f = MkP \(# addr, len, s #) ->
-  let !(# addr1, len1 #) = f (# addr, len #) in (# (# addr1, len1, s #), () #)
+  case f (# addr, len #) of
+    (# addr1, len1 #) -> (# (# addr1, len1, s #), () #)
 
 stToP :: ST RealWorld a -> P a
 stToP (ST s) = MkP \(#addr, len, st1 #) ->
@@ -105,8 +106,9 @@ pAdjustLen (I# len) = pModify (\(# addr, size #) -> (# plusAddr# addr len, size 
 
 pGetWord16 :: P Word
 pGetWord16 = MkP \(# addr, len, st #) ->
-  let !(# st1, res #) = readAddr addr 0# st
-    in (# (# plusAddr# addr size, len -# size, st1 #), ctor (bswap res) #)
+  case readAddr addr 0# st  of
+  (# st1, res #) ->
+    (# (# plusAddr# addr size, len -# size, st1 #), ctor (bswap res) #)
   where
     size = 2#
     bswap x = byteSwap16# (word16ToWord# x)
@@ -115,8 +117,9 @@ pGetWord16 = MkP \(# addr, len, st #) ->
 
 pGetWord32 :: P Word
 pGetWord32 = MkP \(# addr, len, st #) ->
-  let !(# st1, res #) = readAddr addr 0# st
-    in (# (# plusAddr# addr size, len -# size, st1 #), ctor (bswap res) #)
+  case readAddr addr 0# st  of
+  (# st1, res #) ->
+    (# (# plusAddr# addr size, len -# size, st1 #), ctor (bswap res) #)
   where
     size = 4#
     bswap x = byteSwap32# (word32ToWord# x)
