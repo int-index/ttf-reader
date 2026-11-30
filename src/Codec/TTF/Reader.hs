@@ -8,6 +8,8 @@ module Codec.TTF.Reader
     module Codec.TTF.Reader.Kern,
     module Codec.TTF.Reader.GPOS,
     module Codec.TTF.Reader.Head,
+    module Codec.TTF.Reader.Loca,
+    module Codec.TTF.Reader.Glyf,
   ) where
 
 import Codec.TTF.Reader.Common
@@ -18,3 +20,5 @@ import Codec.TTF.Reader.MaxP
 import Codec.TTF.Reader.Kern
 import Codec.TTF.Reader.GPOS
 import Codec.TTF.Reader.Head
+import Codec.TTF.Reader.Loca
+import Codec.TTF.Reader.Glyf

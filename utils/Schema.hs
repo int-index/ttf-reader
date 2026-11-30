@@ -229,6 +229,21 @@ headSchema =
       "glyphDataFormat"    :# int16
     ]
   ]
+glyfSchema :: Schema Int
+glyfSchema =
+  mkSchema "Glyf" [
+    "GlyphHeader" := [
+      "numberOfContours" :# int16,
+      "xMin"             :# int16,
+      "yMin"             :# int16,
+      "xMax"             :# int16,
+      "yMax"             :# int16
+    ],
+    "ComponentHeader" := [
+      "flags"      :# uint16,
+      "glyphIndex" :# uint16
+    ]
+  ]
 --------------------------------------------------------
 
 data TyInfo = TyInfo { tyName :: String, tySize :: Int, notableInfo :: String }
@@ -302,3 +317,4 @@ main = do
   writeSchema kernSchema
   writeSchema gposSchema
   writeSchema headSchema
+  writeSchema glyfSchema
