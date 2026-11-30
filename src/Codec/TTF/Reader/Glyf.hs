@@ -77,6 +77,9 @@ data ComponentPlacement =
   | ComponentAnchor Int Int
   deriving (Eq, Show)
 
+instance NFData ComponentPlacement where
+  rnf = rwhnf
+
 data ComponentTransform =
   MkComponentTransform {
     xx :: Double,
@@ -85,6 +88,9 @@ data ComponentTransform =
     yy :: Double
   }
   deriving (Eq, Show)
+
+instance NFData ComponentTransform where
+  rnf = rwhnf
 
 identityTransform :: ComponentTransform
 identityTransform = MkComponentTransform 1 0 0 1

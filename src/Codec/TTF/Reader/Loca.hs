@@ -25,7 +25,7 @@ instance NFData Loca where
 instance IsList Loca where
   type Item Loca = Int
   toList (MkLoca offsets) = toList offsets
-  fromList = MkLoca . fromList
+  fromList = validLoca . fromList
 
 instance Show Loca where
   showsPrec =
@@ -33,12 +33,27 @@ instance Show Loca where
       (\p loca -> showsPrec p (toList loca))
       "fromList"
 
-readLoca :: IndexToLocFormat -> Int -> ByteString -> Loca
-readLoca format numGlyphs bs =
-  if ascending offsets then
+validLoca :: PrimArray Int -> Loca
+validLoca offsets =
+  if nonNegative && ascending then
     MkLoca offsets
   else
     throw MalformedTTF
+  where
+    size = sizeofPrimArray offsets
+    nonNegative = size == 0 || indexPrimArray offsets 0 >= 0
+    ascending =
+      and
+        [ indexPrimArray offsets i <= indexPrimArray offsets (i + 1)
+        | i <- [0 .. size - 2]
+        ]
+
+readLoca :: IndexToLocFormat -> Int -> ByteString -> Loca
+readLoca format numGlyphs bs =
+  if numGlyphs < 0 then
+    throw MalformedTTF
+  else
+    validLoca offsets
   where
     count = numGlyphs + 1
 
@@ -60,15 +75,9 @@ readLoca format numGlyphs bs =
           writePrimArray buf i (readOffset i)
         unsafeFreezePrimArray buf
 
-    ascending arr =
-      and
-        [ indexPrimArray arr i <= indexPrimArray arr (i + 1)
-        | i <- [0 .. sizeofPrimArray arr - 2]
-        ]
-
 lookupGlyphRange :: Loca -> GlyphId -> Maybe (Int, Int)
 lookupGlyphRange (MkLoca offsets) glyphId =
-  if glyphId >= 0 && glyphId + 1 < sizeofPrimArray offsets then
+  if glyphId >= 0 && glyphId < sizeofPrimArray offsets - 1 then
     Just (start, indexPrimArray offsets (glyphId + 1) - start)
   else
     Nothing

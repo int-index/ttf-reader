@@ -9,7 +9,10 @@ module Codec.TTF.Reader.Outline
 import Control.DeepSeq (NFData(..), rwhnf)
 import Control.Exception (throw)
 import Data.ByteString (ByteString)
+import Data.Foldable (toList)
 import qualified Data.List as List
+import Data.Sequence (Seq, (><))
+import qualified Data.Sequence as Seq
 
 import Codec.TTF.Reader.CMap (GlyphId)
 import Codec.TTF.Reader.Common
@@ -44,30 +47,53 @@ data Segment =
 instance NFData Segment where
   rnf = rwhnf
 
+data Budget =
+  MkBudget {
+    points :: Int,
+    components :: Int
+  }
+
+data Resolved = MkResolved Budget [[OutlinePoint]]
+
+data Assembly = MkAssembly Budget (Seq [OutlinePoint]) (Seq Point)
+
 readGlyphOutline :: Loca -> ByteString -> GlyphId -> Maybe [[OutlinePoint]]
 readGlyphOutline loca bs glyphId =
-  resolve maxComponentDepth <$> readGlyph loca bs glyphId
+  outline <$> readGlyph loca bs glyphId
   where
-    resolve :: Int -> Glyph -> [[OutlinePoint]]
-    resolve depth glyph =
+    outline glyph =
+      case resolve maxComponentDepth outlineBudget glyph of
+        MkResolved _ contours -> contours
+
+    resolve :: Int -> Budget -> Glyph -> Resolved
+    resolve depth budget glyph =
       case glyph of
-        EmptyGlyph -> []
-        SimpleGlyph _ contours -> map (map fromContourPoint) contours
+        EmptyGlyph -> MkResolved budget []
+        SimpleGlyph _ contours ->
+          MkResolved
+            (spendPoints (sum (map length contours)) budget)
+            (map (map fromContourPoint) contours)
         CompositeGlyph _ components
           | depth <= 0 -> throw MalformedTTF
-          | otherwise -> List.foldl' (addComponent depth) [] components
+          | otherwise ->
+              case List.foldl' (addComponent depth) (MkAssembly budget Seq.empty Seq.empty) components of
+                MkAssembly budget' contours _ -> MkResolved budget' (toList contours)
 
-    addComponent :: Int -> [[OutlinePoint]] -> GlyphComponent -> [[OutlinePoint]]
-    addComponent depth acc component =
-      acc ++ map (map (translate dx dy)) transformed
+    addComponent :: Int -> Assembly -> GlyphComponent -> Assembly
+    addComponent depth (MkAssembly budget contours assembled) component =
+      MkAssembly
+        budget'
+        (contours >< Seq.fromList placed)
+        (assembled >< pointSeq placed)
       where
-        child =
+        MkResolved budget' child =
           case readGlyph loca bs component.glyphId of
             Nothing -> throw MalformedTTF
-            Just glyph -> resolve (depth - 1) glyph
+            Just glyph -> resolve (depth - 1) (spendComponent budget) glyph
 
         t = component.transform
         transformed = map (map (applyTransform t)) child
+        placed = map (map (translate dx dy)) transformed
 
         (dx, dy) =
           case component.placement of
@@ -79,8 +105,8 @@ readGlyphOutline loca bs glyphId =
             ComponentAnchor parentIndex childIndex ->
               (parentPoint.x - childPoint.x, parentPoint.y - childPoint.y)
               where
-                parentPoint = pointAt (concat acc) parentIndex
-                childPoint = pointAt (concat transformed) childIndex
+                parentPoint = pointAt assembled parentIndex
+                childPoint = pointAt (pointSeq transformed) childIndex
 
 contourSegments :: [OutlinePoint] -> [Segment]
 contourSegments points =
@@ -125,11 +151,28 @@ applyTransform t p =
 translate :: Double -> Double -> OutlinePoint -> OutlinePoint
 translate dx dy p = p { point = MkPoint (p.point.x + dx) (p.point.y + dy) }
 
-pointAt :: [OutlinePoint] -> Int -> Point
+pointSeq :: [[OutlinePoint]] -> Seq Point
+pointSeq contours = Seq.fromList (map (.point) (concat contours))
+
+pointAt :: Seq Point -> Int -> Point
 pointAt pts i =
-  case drop i pts of
-    p : _ | i >= 0 -> p.point
-    _ -> throw MalformedTTF
+  case Seq.lookup i pts of
+    Just p -> p
+    Nothing -> throw MalformedTTF
+
+spendPoints :: Int -> Budget -> Budget
+spendPoints n budget =
+  if n > budget.points then
+    throw MalformedTTF
+  else
+    budget { points = budget.points - n }
+
+spendComponent :: Budget -> Budget
+spendComponent budget =
+  if budget.components <= 0 then
+    throw MalformedTTF
+  else
+    budget { components = budget.components - 1 }
 
 midpoint :: Point -> Point -> Point
 midpoint a b = MkPoint ((a.x + b.x) / 2) ((a.y + b.y) / 2)
@@ -139,3 +182,13 @@ hypot a b = sqrt (a * a + b * b)
 
 maxComponentDepth :: Int
 maxComponentDepth = 32
+
+outlineBudget :: Budget
+outlineBudget =
+  MkBudget {
+    points = uint16Range,
+    components = uint16Range
+  }
+
+uint16Range :: Int
+uint16Range = 65536
