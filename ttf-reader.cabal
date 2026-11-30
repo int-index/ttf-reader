@@ -43,6 +43,7 @@ library
     Codec.TTF.Reader.Head
     Codec.TTF.Reader.Loca
     Codec.TTF.Reader.Glyf
+    Codec.TTF.Reader.Outline
   other-modules:
     Codec.TTF.Reader.Schema.TableDirectory
     Codec.TTF.Reader.Schema.CMap

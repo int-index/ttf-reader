@@ -10,6 +10,7 @@ module Codec.TTF.Reader
     module Codec.TTF.Reader.Head,
     module Codec.TTF.Reader.Loca,
     module Codec.TTF.Reader.Glyf,
+    module Codec.TTF.Reader.Outline,
   ) where
 
 import Codec.TTF.Reader.Common
@@ -22,3 +23,4 @@ import Codec.TTF.Reader.GPOS
 import Codec.TTF.Reader.Head
 import Codec.TTF.Reader.Loca
 import Codec.TTF.Reader.Glyf
+import Codec.TTF.Reader.Outline
