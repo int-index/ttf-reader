@@ -6,18 +6,18 @@ module Codec.TTF.Reader.Outline
     contourSegments,
   ) where
 
-import Control.DeepSeq (NFData(..), rwhnf)
-import Control.Exception (throw)
+import Control.Exception
+import Control.DeepSeq
 import Data.ByteString (ByteString)
-import Data.Foldable (toList)
 import qualified Data.List as List
 import Data.Sequence (Seq, (><))
 import qualified Data.Sequence as Seq
+import GHC.IsList
 
-import Codec.TTF.Reader.CMap (GlyphId)
 import Codec.TTF.Reader.Common
-import Codec.TTF.Reader.Glyf
+import Codec.TTF.Reader.CMap (GlyphId)
 import Codec.TTF.Reader.Loca (Loca)
+import Codec.TTF.Reader.Glyf
 
 data Point =
   MkPoint {
@@ -27,7 +27,7 @@ data Point =
   deriving (Eq, Show)
 
 instance NFData Point where
-  rnf = rwhnf
+  rnf (MkPoint a b) = rnf a `seq` rnf b
 
 data OutlinePoint =
   MkOutlinePoint {
@@ -37,50 +37,63 @@ data OutlinePoint =
   deriving (Eq, Show)
 
 instance NFData OutlinePoint where
-  rnf = rwhnf
+  rnf (MkOutlinePoint a b) = rnf a `seq` rnf b
 
 data Segment =
     LineSegment Point Point
-  | QuadraticSegment Point Point Point
+  | QuadraticSegment Point Point Point   -- start, control, end
   deriving (Eq, Show)
 
 instance NFData Segment where
-  rnf = rwhnf
+  rnf (LineSegment a b) = rnf a `seq` rnf b
+  rnf (QuadraticSegment a b c) = rnf a `seq` rnf b `seq` rnf c
 
+-- How many more points and components a glyph may expand to.
+-- Prevents exponential blowup when components are referenced many times.
 data Budget =
   MkBudget {
     points :: Int,
     components :: Int
   }
 
+-- A glyph with its components resolved, and the remaining budget.
 data Resolved = MkResolved Budget [[OutlinePoint]]
 
-data Assembly = MkAssembly Budget (Seq [OutlinePoint]) (Seq Point)
+-- A composite glyph that is being assembled component by component.
+data Assembly =
+  MkAssembly
+    Budget
+    (Seq [OutlinePoint])   -- contours placed so far
+    (Seq Point)            -- points placed so far (for anchor point lookup)
 
+-- | Read the outline of a glyph in font units, with composite glyphs resolved
+-- into contours. Returns Nothing if the glyph id is out of range.
 readGlyphOutline :: Loca -> ByteString -> GlyphId -> Maybe [[OutlinePoint]]
 readGlyphOutline loca bs glyphId =
   outline <$> readGlyph loca bs glyphId
   where
     outline glyph =
-      case resolve maxComponentDepth outlineBudget glyph of
+      case resolve_glyph maxComponentDepth outlineBudget glyph of
         MkResolved _ contours -> contours
 
-    resolve :: Int -> Budget -> Glyph -> Resolved
-    resolve depth budget glyph =
+    resolve_glyph :: Int -> Budget -> Glyph -> Resolved
+    resolve_glyph depth budget glyph =
       case glyph of
         EmptyGlyph -> MkResolved budget []
         SimpleGlyph _ contours ->
+          let contourPoints = toList contours in
           MkResolved
-            (spendPoints (sum (map length contours)) budget)
-            (map (map fromContourPoint) contours)
+            (spendPoints (sum (map length contourPoints)) budget)
+            (map (map fromContourPoint) contourPoints)
         CompositeGlyph _ components
+          -- Also stops cyclic references.
           | depth <= 0 -> throw MalformedTTF
           | otherwise ->
-              case List.foldl' (addComponent depth) (MkAssembly budget Seq.empty Seq.empty) components of
+              case List.foldl' (add_component depth) (MkAssembly budget Seq.empty Seq.empty) components of
                 MkAssembly budget' contours _ -> MkResolved budget' (toList contours)
 
-    addComponent :: Int -> Assembly -> GlyphComponent -> Assembly
-    addComponent depth (MkAssembly budget contours assembled) component =
+    add_component :: Int -> Assembly -> GlyphComponent -> Assembly
+    add_component depth (MkAssembly budget contours assembled) component =
       MkAssembly
         budget'
         (contours >< Seq.fromList placed)
@@ -89,7 +102,7 @@ readGlyphOutline loca bs glyphId =
         MkResolved budget' child =
           case readGlyph loca bs component.glyphId of
             Nothing -> throw MalformedTTF
-            Just glyph -> resolve (depth - 1) (spendComponent budget) glyph
+            Just glyph -> resolve_glyph (depth - 1) (spendComponent budget) glyph
 
         t = component.transform
         transformed = map (map (applyTransform t)) child
@@ -98,6 +111,7 @@ readGlyphOutline loca bs glyphId =
         (dx, dy) =
           case component.placement of
             ComponentOffset ox oy
+              -- Scale the offset the way FreeType does.
               | component.scaledOffset ->
                   (fromIntegral ox * hypot t.xx t.xy, fromIntegral oy * hypot t.yy t.yx)
               | otherwise ->
@@ -106,44 +120,44 @@ readGlyphOutline loca bs glyphId =
               (parentPoint.x - childPoint.x, parentPoint.y - childPoint.y)
               where
                 parentPoint = pointAt assembled parentIndex
-                childPoint = pointAt (pointSeq transformed) childIndex
+                childPoint  = pointAt (pointSeq transformed) childIndex
 
+-- | Convert a closed contour into line and quadratic segments, inserting
+-- the implied on-curve points between consecutive off-curve points.
 contourSegments :: [OutlinePoint] -> [Segment]
 contourSegments points =
   case break (.onCurve) expanded of
     (_, []) -> []
-    (before, start : after) -> walk start.point Nothing (after ++ before ++ [start])
+    (before, start : after) -> walk_contour start.point Nothing (after ++ before ++ [start])
   where
     expanded =
       case points of
         [] -> []
-        _ -> concat (zipWith withImplied points (drop 1 (cycle points)))
+        _ -> concat (zipWith with_implied points (drop 1 (cycle points)))
 
-    withImplied p q
+    with_implied p q
       | not p.onCurve && not q.onCurve = [p, MkOutlinePoint (midpoint p.point q.point) True]
       | otherwise = [p]
 
-    walk :: Point -> Maybe Point -> [OutlinePoint] -> [Segment]
-    walk current control remaining =
+    walk_contour :: Point -> Maybe Point -> [OutlinePoint] -> [Segment]
+    walk_contour current control remaining =
       case remaining of
         [] -> []
         next : rest
-          | not next.onCurve -> walk current (Just next.point) rest
+          | not next.onCurve -> walk_contour current (Just next.point) rest
           | otherwise ->
               case control of
-                Just c -> QuadraticSegment current c next.point : walk next.point Nothing rest
+                Just c -> QuadraticSegment current c next.point : walk_contour next.point Nothing rest
                 Nothing
-                  | current == next.point -> walk next.point Nothing rest
-                  | otherwise -> LineSegment current next.point : walk next.point Nothing rest
+                  | current == next.point -> walk_contour next.point Nothing rest
+                  | otherwise -> LineSegment current next.point : walk_contour next.point Nothing rest
 
 fromContourPoint :: ContourPoint -> OutlinePoint
 fromContourPoint p = MkOutlinePoint (MkPoint (fromIntegral p.x) (fromIntegral p.y)) p.onCurve
 
 applyTransform :: ComponentTransform -> OutlinePoint -> OutlinePoint
 applyTransform t p =
-  p {
-    point = MkPoint (t.xx * px + t.xy * py) (t.yx * px + t.yy * py)
-  }
+  p { point = MkPoint (t.xx * px + t.xy * py) (t.yx * px + t.yy * py) }
   where
     px = p.point.x
     py = p.point.y
@@ -189,6 +203,5 @@ outlineBudget =
     points = uint16Range,
     components = uint16Range
   }
-
-uint16Range :: Int
-uint16Range = 65536
+  where
+    uint16Range = 65536

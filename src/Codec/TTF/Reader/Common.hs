@@ -8,11 +8,16 @@ module Codec.TTF.Reader.Common
     UnsafeRead(..),
     forIndices,
     expectMinLength,
+    word8_to_int,
     word16_to_int,
     word32_to_int,
+    int8_to_int,
     int16_to_int,
+    f2dot14_to_double,
+    Word8,
     Word16,
     Word32,
+    Int8,
     Int16,
     Int32,
     Int64,
@@ -31,8 +36,8 @@ import Data.Kind (Type, Constraint)
 import GHC.TypeLits (Symbol)
 import Control.Exception (Exception, throw)
 import Control.Monad (when)
-import Data.Int (Int16, Int32, Int64)
-import Data.Word (Word16, Word32)
+import Data.Int (Int8, Int16, Int32, Int64)
+import Data.Word (Word8, Word16, Word32)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BS.U
@@ -49,6 +54,26 @@ data TTFException =
   deriving Show
 
 instance Exception TTFException
+
+-- Safety condition: the ByteString must contain at least offset+1 bytes
+unsafeReadWord8 :: Int -> ByteString -> Word8
+unsafeReadWord8 offset bs = BS.U.unsafeIndex bs offset
+{-# INLINE unsafeReadWord8 #-}
+
+-- Safety condition: the ByteString must contain at least offset+i+1 bytes
+unsafeReadWord8_i :: Int -> Int -> ByteString -> Word8
+unsafeReadWord8_i offset i bs = BS.U.unsafeIndex bs (offset + i)
+{-# INLINE unsafeReadWord8_i #-}
+
+-- Safety condition: the ByteString must contain at least offset+1 bytes
+unsafeReadInt8 :: Int -> ByteString -> Int8
+unsafeReadInt8 offset bs = fromIntegral (unsafeReadWord8 offset bs)
+{-# INLINE unsafeReadInt8 #-}
+
+-- Safety condition: the ByteString must contain at least offset+i+1 bytes
+unsafeReadInt8_i :: Int -> Int -> ByteString -> Int8
+unsafeReadInt8_i offset i bs = fromIntegral (unsafeReadWord8_i offset i bs)
+{-# INLINE unsafeReadInt8_i #-}
 
 -- Safety condition: the ByteString must contain at least offset+2 bytes
 unsafeReadWord16 :: Int -> ByteString -> Word16
@@ -90,6 +115,18 @@ class UnsafeRead a where
   unsafeRead :: Int -> ByteString -> a
   unsafeReadAtIndex :: Int -> Int -> ByteString -> a
 
+instance UnsafeRead Word8 where
+  unsafeRead = unsafeReadWord8
+  {-# INLINE unsafeRead #-}
+  unsafeReadAtIndex = unsafeReadWord8_i
+  {-# INLINE unsafeReadAtIndex #-}
+
+instance UnsafeRead Int8 where
+  unsafeRead = unsafeReadInt8
+  {-# INLINE unsafeRead #-}
+  unsafeReadAtIndex = unsafeReadInt8_i
+  {-# INLINE unsafeReadAtIndex #-}
+
 instance UnsafeRead Word16 where
   unsafeRead = unsafeReadWord16
   {-# INLINE unsafeRead #-}
@@ -123,6 +160,10 @@ expectMinLength n bs =
   then throw MalformedTTF
   else bs
 
+word8_to_int :: Word8 -> Int
+word8_to_int = fromIntegral
+{-# INLINE word8_to_int #-}
+
 word16_to_int :: Word16 -> Int
 word16_to_int = fromIntegral
 {-# INLINE word16_to_int #-}
@@ -131,9 +172,18 @@ word32_to_int :: Word32 -> Int
 word32_to_int = fromIntegral
 {-# INLINE word32_to_int #-}
 
+int8_to_int :: Int8 -> Int
+int8_to_int = fromIntegral
+{-# INLINE int8_to_int #-}
+
 int16_to_int :: Int16 -> Int
 int16_to_int = fromIntegral
 {-# INLINE int16_to_int #-}
+
+-- Interpret a 16-bit integer as a fixed-point number (2.14)
+f2dot14_to_double :: Int16 -> Double
+f2dot14_to_double n = fromIntegral n / 16384
+{-# INLINE f2dot14_to_double #-}
 
 newtype TaggedBytes tag = TagBytes ByteString
 

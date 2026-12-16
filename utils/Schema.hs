@@ -229,6 +229,7 @@ headSchema =
       "glyphDataFormat"    :# int16
     ]
   ]
+
 glyfSchema :: Schema Int
 glyfSchema =
   mkSchema "Glyf" [
@@ -238,22 +239,76 @@ glyfSchema =
       "yMin"             :# int16,
       "xMax"             :# int16,
       "yMax"             :# int16
+      -- simple glyph:    endPtsOfContours :: ContourEndPoint * numberOfContours
+      -- composite glyph: components :: Component (variable size)
+    ],
+    "ContourEndPoint" := [
+      "endPtOfContour" :# uint16
+    ],
+    "InstructionLength" := [
+      "instructionLength" :# uint16
+      -- instructions :: uint8 * instructionLength
+      -- flags        :: SimpleGlyphFlag or SimpleGlyphFlagRepeat (variable count)
+      -- xCoordinates :: uint8 or int16 (variable count)
+      -- yCoordinates :: uint8 or int16 (variable count)
+    ],
+    "SimpleGlyphFlag" := [
+      "flag" :# uint8
+    ],
+    "SimpleGlyphFlagRepeat" := [
+      "flag"        :# uint8,
+      "repeatCount" :# uint8
     ],
     "ComponentHeader" := [
       "flags"      :# uint16,
       "glyphIndex" :# uint16
+      -- arguments :: ComponentOffset{Words,Bytes} or ComponentAnchor{Words,Bytes}
+      -- transform :: ComponentScale, ComponentXYScale, ComponentTwoByTwo, or nothing
+    ],
+    "ComponentOffsetWords" := [
+      "dx" :# int16,
+      "dy" :# int16
+    ],
+    "ComponentOffsetBytes" := [
+      "dx" :# int8,
+      "dy" :# int8
+    ],
+    "ComponentAnchorWords" := [
+      "parentPoint" :# uint16,
+      "childPoint"  :# uint16
+    ],
+    "ComponentAnchorBytes" := [
+      "parentPoint" :# uint8,
+      "childPoint"  :# uint8
+    ],
+    "ComponentScale" := [
+      "scale" :# f2dot14
+    ],
+    "ComponentXYScale" := [
+      "xScale" :# f2dot14,
+      "yScale" :# f2dot14
+    ],
+    "ComponentTwoByTwo" := [
+      "xScale"  :# f2dot14,
+      "scale01" :# f2dot14,
+      "scale10" :# f2dot14,
+      "yScale"  :# f2dot14
     ]
   ]
+
 --------------------------------------------------------
 
 data TyInfo = TyInfo { tyName :: String, tySize :: Int, notableInfo :: String }
   deriving Show
 
-uint16, uint32, int16, fixed, longdatetime :: TyInfo
+uint8, int8, uint16, uint32, int16, fixed, f2dot14, longdatetime :: TyInfo
+uint8        = TyInfo "Word8"  1 ""
+int8         = TyInfo "Int8"   1 ""
 uint16       = TyInfo "Word16" 2 ""
 uint32       = TyInfo "Word32" 4 ""
 int16        = TyInfo "Int16"  2 ""
 fixed        = TyInfo "Int32"  4 "fixed-point number (16.16)"
+f2dot14      = TyInfo "Int16"  2 "fixed-point number (2.14)"
 longdatetime = TyInfo "Int64"  8 "Date and time represented in number of seconds since 12:00 midnight, January 1, 1904, UTC."
 
 data FieldInfo a = MkFieldInfo { fieldName :: String, fieldTy :: TyInfo, fieldOffset :: a }
